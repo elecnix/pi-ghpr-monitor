@@ -184,7 +184,11 @@ export function updateStateFromNotification(state: MonitorState, n: Notification
 	// A degraded notice reports a read that failed, so it is not a reading
 	// either. Everything else carries the state the CLI just observed.
 	if (n.type !== "degraded") {
-		state.lastChecked = n.timestamp ? new Date(n.timestamp) : new Date();
+		// A timestamp the CLI sent but that does not parse still marks a
+		// reading that just arrived: take the delivery time rather than
+		// storing an Invalid Date, which would render as "NaN days ago".
+		const at = n.timestamp ? new Date(n.timestamp) : new Date();
+		state.lastChecked = Number.isNaN(at.getTime()) ? new Date() : at;
 	}
 
 	// Counts are present on PR (and issue) notifications.
@@ -409,6 +413,7 @@ function clockOf(rfc3339: string | undefined): string {
  * age measured in seconds reads as precision the reading does not have.
  */
 export function humanAge(ms: number): string {
+	if (!Number.isFinite(ms)) return "just now";
 	const secs = Math.max(0, Math.round(ms / 1000));
 	if (secs < 60) return "just now";
 	const mins = Math.round(secs / 60);

@@ -249,6 +249,14 @@ describe("a reconnecting watch reports a stale reading as stale (gh-monitor#246)
 		expect(line).toContain("nothing read yet");
 	});
 
+	it("never renders an age from a timestamp it cannot parse", () => {
+		const s = emptyMonitorState();
+		updateStateFromNotification(s, n({ timestamp: "not a date" }));
+		const line = formatMonitorStatusLine(cfg(), s, new Date("2026-11-28T21:49:00Z"));
+		expect(line).not.toContain("NaN");
+		expect(line).toContain("read just now");
+	});
+
 	it("does not call a final loss a reconnection", () => {
 		// A backend that cannot resume ends the watch with the stream: gh
 		// monitor sends connection "gone", the watch exits, and no restored
