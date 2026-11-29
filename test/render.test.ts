@@ -184,3 +184,132 @@ describe("linkifyPRRefs ref kind (issue vs PR)", () => {
 		expect(md).toContain("[octo/demo#7](https://github.com/octo/demo/pull/7)");
 	});
 });
+
+describe("a reconnecting watch reports a stale reading as stale (gh-monitor#246)", () => {
+	// The notice the gh monitor CLI raises when its stream ends, carrying the
+	// fields this extension renders (gh-monitor#246).
+	const lost = (over: Partial<Notification> = {}): Notification =>
+		n({
+			type: "degraded",
+			message: "⚠️ API degraded (backend) on octo/demo#42: daemon: connection lost (stream ended without an end-of-stream frame); reconnecting",
+			degraded_surface: "backend",
+			connection: "lost",
+			connection_cause: "broken",
+			connection_since: "2026-11-28T21:47:33Z",
+			timestamp: "2026-11-28T21:47:33Z",
+			...over,
+		});
+
+	it("does not stamp the reading time from a notice about the stream", () => {
+		const s = emptyMonitorState();
+		const read = new Date("2026-11-28T21:45:00Z");
+		updateStateFromNotification(s, n({ timestamp: read.toISOString() }));
+		expect(s.lastChecked?.toISOString()).toBe(read.toISOString());
+
+		updateStateFromNotification(s, lost());
+
+		expect(s.lastChecked?.toISOString()).toBe(read.toISOString());
+		expect(s.connection?.state).toBe("reconnecting");
+		expect(s.connection?.since).toBe("2026-11-28T21:47:33Z");
+		expect(s.connection?.cause).toBe("broken");
+	});
+
+	it("clears the reconnecting state when the stream is back", () => {
+		const s = emptyMonitorState();
+		updateStateFromNotification(s, lost());
+		updateStateFromNotification(
+			s,
+			n({
+				type: "degraded",
+				message: "✅ reconnected to daemon; resuming the watch from where it left off",
+				connection: "restored",
+				connection_cause: "broken",
+				connection_since: "2026-11-28T21:47:33Z",
+			}),
+		);
+		expect(s.connection).toBeNull();
+	});
+
+	it("says how old the reading is and when the stream dropped, in the status line", () => {
+		const s = emptyMonitorState();
+		updateStateFromNotification(s, n({ timestamp: "2026-11-28T21:45:00Z" }));
+		updateStateFromNotification(s, lost());
+
+		const line = formatMonitorStatusLine(cfg(), s, new Date("2026-11-28T21:49:00Z"));
+
+		expect(line).toContain("all clear");
+		expect(line).toContain("read 4 min ago");
+		// The notice was produced at 21:47:33, two minutes before now. If the
+		// age were taken from when the notice was formatted or stamped
+		// instead of from the last reading at 21:45, the line would say two
+		// minutes and a reader would trust a stale reading as fresh.
+		expect(line).not.toContain("read 2 min ago");
+		expect(line).toContain("reconnecting since");
+		expect(line).not.toContain("Open, all clear (last checked:");
+	});
+
+	it("never calls an all-clear reading current without a time it was read", () => {
+		const s = emptyMonitorState();
+		const line = formatMonitorStatusLine(cfg(), s, new Date("2026-11-28T21:49:00Z"));
+		expect(line).toContain("nothing read yet");
+	});
+
+	it("never renders an age from a timestamp it cannot parse", () => {
+		const s = emptyMonitorState();
+		updateStateFromNotification(s, n({ timestamp: "not a date" }));
+		const line = formatMonitorStatusLine(cfg(), s, new Date("2026-11-28T21:49:00Z"));
+		expect(line).not.toContain("NaN");
+		expect(line).toContain("read just now");
+	});
+
+	it("clears a reconnecting state when the loss is final", () => {
+		// A backend that cannot resume ends the watch with the stream: gh
+		// monitor sends connection "gone", the watch exits, and no restored
+		// notice follows. The line must not claim a reconnect that cannot
+		// come (gh-monitor#246).
+		const s = emptyMonitorState();
+		updateStateFromNotification(s, n({ timestamp: "2026-11-28T21:45:00Z" }));
+		// A reconnecting watch that then loses its last attempt: the state must
+		// clear, or the line keeps claiming a reconnect after the watch ended.
+		updateStateFromNotification(s, lost());
+		expect(s.connection?.state).toBe("reconnecting");
+		updateStateFromNotification(
+			s,
+			lost({
+				connection: "gone",
+				message: "⚠️ API degraded (backend) on octo/demo#42: relay: stream ended without an end-of-stream frame",
+			}),
+		);
+		expect(s.lastChecked?.toISOString()).toBe("2026-11-28T21:45:00.000Z");
+		expect(s.connection).toBeNull();
+	});
+
+	it("reports the age and the stream state for run monitors too", () => {
+		const s = emptyMonitorState();
+		updateStateFromNotification(s, n({ type: "run-in-progress", timestamp: "2026-11-28T21:45:00Z" }));
+		updateStateFromNotification(s, lost());
+		const line = formatMonitorStatusLine(
+			cfg({ resourceType: "run", number: 0, runId: 9 }),
+			s,
+			new Date("2026-11-28T21:49:00Z"),
+		);
+		expect(line).toContain("read 4 min ago");
+		expect(line).toContain("reconnecting since");
+		expect(line).not.toContain("read 2 min ago");
+	});
+
+	it("names a stream the daemon closed on purpose, so the cause is not a crash", () => {
+		const s = emptyMonitorState();
+		updateStateFromNotification(s, n({ timestamp: "2026-11-28T21:45:00Z" }));
+		updateStateFromNotification(
+			s,
+			lost({
+				connection_cause: "closed",
+				message: "⚠️ API degraded (backend) on octo/demo#42: daemon: connection lost (daemon closed the stream (handing the socket to its successor)); reconnecting",
+			}),
+		);
+		const line = formatMonitorStatusLine(cfg(), s, new Date("2026-11-28T21:49:00Z"));
+		expect(line).toContain("daemon closed the stream");
+		expect(line).not.toContain("stream broke");
+	});
+});
