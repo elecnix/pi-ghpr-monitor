@@ -239,6 +239,11 @@ describe("a reconnecting watch reports a stale reading as stale (gh-monitor#246)
 
 		expect(line).toContain("all clear");
 		expect(line).toContain("read 4 min ago");
+		// The notice was produced at 21:47:33, two minutes before now. If the
+		// age were taken from when the notice was formatted or stamped
+		// instead of from the last reading at 21:45, the line would say two
+		// minutes and a reader would trust a stale reading as fresh.
+		expect(line).not.toContain("read 2 min ago");
 		expect(line).toContain("reconnecting since");
 		expect(line).not.toContain("Open, all clear (last checked:");
 	});
