@@ -249,6 +249,24 @@ describe("a reconnecting watch reports a stale reading as stale (gh-monitor#246)
 		expect(line).toContain("nothing read yet");
 	});
 
+	it("does not call a final loss a reconnection", () => {
+		// A backend that cannot resume ends the watch with the stream: gh
+		// monitor sends connection "gone", the watch exits, and no restored
+		// notice follows. The line must not claim a reconnect that cannot
+		// come (gh-monitor#246).
+		const s = emptyMonitorState();
+		updateStateFromNotification(s, n({ timestamp: "2026-11-28T21:45:00Z" }));
+		updateStateFromNotification(
+			s,
+			lost({
+				connection: "gone",
+				message: "⚠️ API degraded (backend) on octo/demo#42: relay: stream ended without an end-of-stream frame",
+			}),
+		);
+		expect(s.lastChecked?.toISOString()).toBe("2026-11-28T21:45:00.000Z");
+		expect(s.connection).toBeNull();
+	});
+
 	it("names a stream the daemon closed on purpose, so the cause is not a crash", () => {
 		const s = emptyMonitorState();
 		updateStateFromNotification(s, n({ timestamp: "2026-11-28T21:45:00Z" }));
