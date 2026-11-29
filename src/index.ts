@@ -508,8 +508,13 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 		// The watch's own stream notices are exempt (gh-monitor#246): each one
 		// is a transition the status line depends on, and swallowing the
 		// "restored" notice because "lost" already named the same surface left
-		// the line saying reconnecting long after the stream came back.
-		if (n.type === "degraded" && !n.connection) {
+		// the line saying reconnecting long after the stream came back. They
+		// also leave an API-degradation episode alone: a stream notice neither
+		// opens one nor proves a degraded surface recovered, so it must not
+		// make the next failed poll look like a new episode.
+		if (n.connection) {
+			// stream notice: not part of an API-degradation episode
+		} else if (n.type === "degraded") {
 			const surface = n.degraded_surface ?? "api";
 			if (mon.lastDegradedSurface === surface) return;
 			mon.lastDegradedSurface = surface;

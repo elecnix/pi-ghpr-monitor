@@ -188,7 +188,12 @@ describe("degraded events are deduped per episode", () => {
 
 	it("never swallows a stream notice as a repeated degraded episode (gh-monitor#246)", () => {
 		const block = handleNotificationBlock();
-		expect(block).toContain('n.type === "degraded" && !n.connection');
+		// A stream notice is exempt from the dedup, and it leaves the episode
+		// alone: nulling lastDegradedSurface on it would re-deliver the next
+		// failed poll of a surface already reported.
+		expect(block).toContain("if (n.connection) {");
+		expect(block).toContain('} else if (n.type === "degraded") {');
+		expect(block).not.toContain('n.type === "degraded" && !n.connection');
 	});
 
 	it("any non-degraded event ends a degraded episode", () => {

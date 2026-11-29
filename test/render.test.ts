@@ -262,13 +262,17 @@ describe("a reconnecting watch reports a stale reading as stale (gh-monitor#246)
 		expect(line).toContain("read just now");
 	});
 
-	it("does not call a final loss a reconnection", () => {
+	it("clears a reconnecting state when the loss is final", () => {
 		// A backend that cannot resume ends the watch with the stream: gh
 		// monitor sends connection "gone", the watch exits, and no restored
 		// notice follows. The line must not claim a reconnect that cannot
 		// come (gh-monitor#246).
 		const s = emptyMonitorState();
 		updateStateFromNotification(s, n({ timestamp: "2026-11-28T21:45:00Z" }));
+		// A reconnecting watch that then loses its last attempt: the state must
+		// clear, or the line keeps claiming a reconnect after the watch ended.
+		updateStateFromNotification(s, lost());
+		expect(s.connection?.state).toBe("reconnecting");
 		updateStateFromNotification(
 			s,
 			lost({
@@ -278,6 +282,20 @@ describe("a reconnecting watch reports a stale reading as stale (gh-monitor#246)
 		);
 		expect(s.lastChecked?.toISOString()).toBe("2026-11-28T21:45:00.000Z");
 		expect(s.connection).toBeNull();
+	});
+
+	it("reports the age and the stream state for run monitors too", () => {
+		const s = emptyMonitorState();
+		updateStateFromNotification(s, n({ type: "run-in-progress", timestamp: "2026-11-28T21:45:00Z" }));
+		updateStateFromNotification(s, lost());
+		const line = formatMonitorStatusLine(
+			cfg({ resourceType: "run", number: 0, runId: 9 }),
+			s,
+			new Date("2026-11-28T21:49:00Z"),
+		);
+		expect(line).toContain("read 4 min ago");
+		expect(line).toContain("reconnecting since");
+		expect(line).not.toContain("read 2 min ago");
 	});
 
 	it("names a stream the daemon closed on purpose, so the cause is not a crash", () => {

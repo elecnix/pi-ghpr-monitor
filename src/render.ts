@@ -180,6 +180,12 @@ export function updateStateFromNotification(state: MonitorState, n: Notification
 		};
 		return;
 	}
+	if (n.connection === "gone") {
+		// The stream is down and the watch ends with it: no reconnect can come,
+		// so the state clears instead of claiming one for ever.
+		state.connection = null;
+		return;
+	}
 
 	// A degraded notice reports a read that failed, so it is not a reading
 	// either. Everything else carries the state the CLI just observed.
@@ -363,7 +369,7 @@ export function formatMonitorStatusLine(
 
 	if (config.resourceType === "run") {
 		const conclusion = state.runConclusion ? `, conclusion: ${state.runConclusion}` : "";
-		return `${header}\n  Workflow run status: ${state.runStatus ?? "—"}${conclusion}\n  Last checked: ${ts}`;
+		return `${header}\n  Workflow run status: ${state.runStatus ?? "—"}${conclusion}\n  Last checked: ${ts} (${read})`;
 	}
 
 	const parts: string[] = [];
