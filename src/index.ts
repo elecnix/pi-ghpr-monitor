@@ -504,7 +504,12 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 		// episode; any non-degraded event (a successful poll) ends the episode
 		// so a later re-degradation is surfaced again. Delivered through the
 		// same informational path as other notifications (no turn trigger).
-		if (n.type === "degraded") {
+		//
+		// The watch's own stream notices are exempt (gh-monitor#246): each one
+		// is a transition the status line depends on, and swallowing the
+		// "restored" notice because "lost" already named the same surface left
+		// the line saying reconnecting long after the stream came back.
+		if (n.type === "degraded" && !n.connection) {
 			const surface = n.degraded_surface ?? "api";
 			if (mon.lastDegradedSurface === surface) return;
 			mon.lastDegradedSurface = surface;

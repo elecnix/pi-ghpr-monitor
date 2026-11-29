@@ -186,6 +186,11 @@ describe("degraded events are deduped per episode", () => {
 		expect(block).toContain("return;");
 	});
 
+	it("never swallows a stream notice as a repeated degraded episode (gh-monitor#246)", () => {
+		const block = handleNotificationBlock();
+		expect(block).toContain('n.type === "degraded" && !n.connection');
+	});
+
 	it("any non-degraded event ends a degraded episode", () => {
 		const block = handleNotificationBlock();
 		expect(block).toContain("mon.lastDegradedSurface = null;");

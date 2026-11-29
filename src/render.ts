@@ -118,7 +118,17 @@ export interface MonitorState {
 	/** The last event kind seen, e.g. "new-unresolved-threads" or "first-poll". */
 	lastEventType?: string;
 	lastMessage?: string;
+	/**
+	 * When the last reading of the target arrived, which is not the same as
+	 * the last notification: a notice about the stream says nothing about the
+	 * target, so it must not make a stale reading look fresh (gh-monitor#246).
+	 */
 	lastChecked: Date | null;
+	/**
+	 * The stream's state when it is not current, otherwise null. A reader
+	 * that renders a target state must say so while this is set.
+	 */
+	connection: MonitorConnection | null;
 	/**
 	 * Short OID of the last `new-commit` notification delivered to the agent,
 	 * shared between the persistent `gh monitor` process and the stateless
@@ -136,6 +146,7 @@ export function emptyMonitorState(): MonitorState {
 		failingChecks: [],
 		hasConflict: false,
 		lastChecked: null,
+		connection: null,
 		lastCommitOid: null,
 	};
 }
@@ -152,7 +163,29 @@ export function emptyMonitorState(): MonitorState {
 export function updateStateFromNotification(state: MonitorState, n: Notification): void {
 	state.lastEventType = n.type;
 	state.lastMessage = n.message;
-	state.lastChecked = new Date();
+
+	// The stream's own notices (gh-monitor#246) describe the connection, not
+	// the target: the stream is back, or it is gone and the watcher is
+	// reconnecting. Neither is a reading, so neither moves the reading time.
+	if (n.connection === "restored") {
+		state.connection = null;
+		return;
+	}
+	if (n.connection === "lost") {
+		state.connection = {
+			state: "reconnecting",
+			cause: n.connection_cause,
+			since: n.connection_since,
+			message: n.message,
+		};
+		return;
+	}
+
+	// A degraded notice reports a read that failed, so it is not a reading
+	// either. Everything else carries the state the CLI just observed.
+	if (n.type !== "degraded") {
+		state.lastChecked = n.timestamp ? new Date(n.timestamp) : new Date();
+	}
 
 	// Counts are present on PR (and issue) notifications.
 	if (typeof n.unresolved_threads === "number") state.unresolvedThreads = n.unresolved_threads;
@@ -234,10 +267,39 @@ export interface Notification {
 	commit_url?: string;
 	run_id?: number;
 	conclusion?: string;
+	/** When the CLI produced this event (RFC 3339), for the reading's age. */
 	timestamp?: string;
 	/** API surface that could not be read ("rest", "graphql", "both") — degraded events. */
 	degraded_surface?: string;
 	degraded_message?: string;
+	/**
+	 * The watch's own stream state, on the notices the CLI raises when the
+	 * stream to the daemon ends (gh-monitor#246): `lost` while it reconnects,
+	 * `restored` once it is back. `connection_cause` is `closed` when the
+	 * daemon said why it was closing and `broken` when the stream ended
+	 * without a word, and `connection_since` is when the loss began.
+	 */
+	connection?: string;
+	connection_cause?: string;
+	connection_since?: string;
+}
+
+/**
+ * The state of a monitor's stream to the daemon, as the CLI reported it.
+ *
+ * It exists because a notice about the stream is not a reading of the target:
+ * while it is set, the last state the adapter holds is the last one read
+ * before the loss, and presenting it as current is how a merged pull request
+ * came to read as open (gh-monitor#246).
+ */
+export interface MonitorConnection {
+	state: "reconnecting";
+	/** `closed` when the daemon said why, `broken` when the stream ended without a word. */
+	cause?: string;
+	/** RFC 3339 timestamp of when the loss began. */
+	since?: string;
+	/** The notice's own text, for the detail line. */
+	message?: string;
 }
 
 /**
@@ -276,7 +338,11 @@ export function formatFooterStatus(config: MonitorConfig, state: MonitorState | 
  * Build the detailed human-readable status block for a single monitor (used by
  * `/ghpr-monitor status` and the `status` tool action).
  */
-export function formatMonitorStatusLine(config: MonitorConfig, state: MonitorState | null): string {
+export function formatMonitorStatusLine(
+	config: MonitorConfig,
+	state: MonitorState | null,
+	now: Date = new Date(),
+): string {
 	const url =
 		config.resourceType === "run"
 			? `https://${config.host}/${config.owner}/${config.repo}/actions/runs/${config.runId}`
@@ -287,6 +353,7 @@ export function formatMonitorStatusLine(config: MonitorConfig, state: MonitorSta
 	const wakeTag = config.wakeOn?.length ? ` ⏰wake:${config.wakeOn.join(",")}` : "";
 	const header = `Monitoring ${url} (interval: ${config.intervalSec}s${autoMergeTag})${wakeTag}`;
 	const ts = state?.lastChecked ? state.lastChecked.toLocaleString() : "unknown";
+	const read = state ? describeReading(state, now) : "";
 
 	if (!state) return `${header}\n  No status update received yet.`;
 
@@ -301,7 +368,52 @@ export function formatMonitorStatusLine(config: MonitorConfig, state: MonitorSta
 	if (state.unresolvedThreads > 0) parts.push(`💬 ${state.unresolvedThreads} unresolved thread(s)`);
 	if (state.generalComments > 0) parts.push(`💭 ${state.generalComments} general comment(s)`);
 	if (parts.length === 0) {
-		return `${header}\n  ✨ Open, all clear (last checked: ${ts})`;
+		return `${header}\n  ✨ Open, all clear (${read})`;
 	}
-	return `${header}\n  ${parts.join("\n  ")}\n  Last checked: ${ts}`;
+	return `${header}\n  ${parts.join("\n  ")}\n  Last checked: ${ts} (${read})`;
+}
+
+/**
+ * describeReading says how old the last reading is, and whether the stream it
+ * came from is currently down (gh-monitor#246). A status line that says only
+ * "open, all clear" cannot be told apart from a fresh one after the stream
+ * dropped, which is how a merged pull request read as open.
+ */
+function describeReading(state: MonitorState, now: Date): string {
+	const age = state.lastChecked ? humanAge(now.getTime() - state.lastChecked.getTime()) : "";
+	const read = age ? `read ${age}` : "nothing read yet";
+	if (!state.connection) return read;
+
+	const since = clockOf(state.connection.since);
+	const cause =
+		state.connection.cause === "closed"
+			? "the daemon closed the stream"
+			: state.connection.cause === "broken"
+				? "the stream broke"
+				: "the stream ended";
+	const when = since ? ` since ${since}` : "";
+	return `${read}; reconnecting${when}, ${cause}`;
+}
+
+/** clockOf renders an RFC 3339 timestamp as a local wall clock time, or "". */
+function clockOf(rfc3339: string | undefined): string {
+	if (!rfc3339) return "";
+	const at = new Date(rfc3339);
+	if (Number.isNaN(at.getTime())) return "";
+	return at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+/**
+ * humanAge renders a duration as a short age: "just now", "4 min ago", "3 h
+ * ago", "2 days ago". A duration under a minute is "just now", because an
+ * age measured in seconds reads as precision the reading does not have.
+ */
+export function humanAge(ms: number): string {
+	const secs = Math.max(0, Math.round(ms / 1000));
+	if (secs < 60) return "just now";
+	const mins = Math.round(secs / 60);
+	if (mins < 60) return `${mins} min ago`;
+	const hours = Math.round(mins / 60);
+	if (hours < 48) return `${hours} h ago`;
+	return `${Math.round(hours / 24)} days ago`;
 }

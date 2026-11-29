@@ -144,6 +144,14 @@ ghpr-monitor(action="stop", url="owner/repo#42")                   # stop a spec
 
 The agent can stop monitoring with `action='stop'` — an explicit, last-resort operation for when a monitor is known to be obsolete or redundant. Otherwise monitoring continues until the PR is merged, the run completes, or the user stops it with `/ghpr-monitor off`.
 
+`action="status"` reports the state the monitor last read, with how old that reading is: `✨ Open, all clear (read 4 min ago)`. When the CLI's stream to the `gh monitor` daemon drops, the line says so and names the cause:
+
+```
+✨ Open, all clear (read 12 min ago; reconnecting since 9:47:33 p.m., the stream broke)
+```
+
+A notice about the stream is not a reading of the pull request, so it never moves the reading time forward. Before this, a watch that had reconnected reported a merged pull request as `Open, all clear (last checked: …)`, which a reader could not tell from a fresh reading ([gh-monitor#246](https://github.com/elecnix/gh-monitor/issues/246)).
+
 ### Watching a standalone workflow run
 
 Use `run_id` (with `owner`+`repo`, no `pr_number`) — or paste an Actions run URL into `/ghpr-monitor` — to watch a **single GitHub Actions workflow run** until it completes. This is the standalone counterpart to PR CI watching: instead of polling a PR for check suites, it polls `GET /repos/{owner}/{repo}/actions/runs/{run_id}` and emits one notification per genuinely-new status transition, then **auto-stops** when the run's status becomes `completed`.
