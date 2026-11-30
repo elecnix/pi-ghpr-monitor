@@ -59,7 +59,7 @@ describe("issue monitors link bare refs to /issues/", () => {
 
 	it("forwards the ref kind through deliver() and the mid-turn queue", () => {
 		expect(src).toContain('sendPRNotification(concise, detailed, { host, refKind, wake });');
-		expect(src).toContain("queuedUpdates.push({ concise, detailed, host, monitorKey, wake, refKind });");
+		expect(src).toContain("queuedUpdates.push({ concise, detailed, host, monitorKey, wake, refKind, stale });");
 		expect(src).toContain("sendPRNotification(u.concise, u.detailed, { host: u.host, refKind: u.refKind, wake: u.wake });");
 	});
 
