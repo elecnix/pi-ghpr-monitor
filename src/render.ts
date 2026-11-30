@@ -161,7 +161,8 @@ export function emptyMonitorState(): MonitorState {
  *
  * PR/issue events always carry the current unresolved-thread and
  * general-comment counts. `new-failing-checks` replaces the failing list;
- * `ci-all-green` clears it. `conflict` sets the flag (gh-monitor emits no
+ * `ci-all-green` clears it, and `run-superseded` takes the cancelled checks
+ * out of it. `conflict` sets the flag (gh-monitor emits no
  * conflict-cleared event, so the flag is sticky). Run events set runStatus /
  * runConclusion.
  */
@@ -192,19 +193,7 @@ export function updateStateFromNotification(state: MonitorState, n: Notification
 		return;
 	}
 
-	// A degraded notice reports a read that failed, so it is not a reading
-	// either. Everything else carries the state the CLI just observed.
-	if (n.type !== "degraded") {
-		// A timestamp the CLI sent but that does not parse still marks a
-		// reading that just arrived: take the delivery time rather than
-		// storing an Invalid Date, which would render as "NaN days ago".
-		const at = n.timestamp ? new Date(n.timestamp) : new Date();
-		state.lastChecked = Number.isNaN(at.getTime()) ? new Date() : at;
-	}
-
-	// Counts are present on PR (and issue) notifications.
-	if (typeof n.unresolved_threads === "number") state.unresolvedThreads = n.unresolved_threads;
-	if (typeof n.general_comments === "number") state.generalComments = n.general_comments;
+	noteReading(state, n);
 
 	switch (n.type) {
 		case "new-failing-checks":
@@ -213,6 +202,14 @@ export function updateStateFromNotification(state: MonitorState, n: Notification
 		case "ci-all-green":
 			state.failingChecks = [];
 			break;
+		case "run-superseded": {
+			// A cancelled, skipped or stale run never reached a verdict, so its
+			// check is not failing (check-gate.ts, #143). A check the event does
+			// not name stays as the last verdict left it.
+			const superseded = new Set(n.superseded_checks ?? []);
+			state.failingChecks = state.failingChecks.filter((c) => !superseded.has(c));
+			break;
+		}
 		case "conflict":
 			state.hasConflict = true;
 			break;
@@ -227,6 +224,30 @@ export function updateStateFromNotification(state: MonitorState, n: Notification
 		default:
 			break;
 	}
+}
+
+/**
+ * Record the reading a notification carries, without touching its flags.
+ *
+ * A notification that was checked against the head and found to describe an
+ * older commit is still a successful read of the target: the watch is working
+ * and the reading is current, even though the event inside it is not news
+ * (check-gate.ts, #143).
+ */
+export function noteReading(state: MonitorState, n: Notification): void {
+	// A degraded notice reports a read that failed, so it is not a reading
+	// either. Everything else carries the state the CLI just observed.
+	if (n.type === "degraded") return;
+
+	// A timestamp the CLI sent but that does not parse still marks a reading
+	// that just arrived: take the delivery time rather than storing an
+	// Invalid Date, which would render as "NaN days ago".
+	const at = n.timestamp ? new Date(n.timestamp) : new Date();
+	state.lastChecked = Number.isNaN(at.getTime()) ? new Date() : at;
+
+	// Counts are present on PR (and issue) notifications.
+	if (typeof n.unresolved_threads === "number") state.unresolvedThreads = n.unresolved_threads;
+	if (typeof n.general_comments === "number") state.generalComments = n.general_comments;
 }
 
 // ---------------------------------------------------------------------------
@@ -284,6 +305,17 @@ export interface Notification {
 	conclusion?: string;
 	/** When the CLI produced this event (RFC 3339), for the reading's age. */
 	timestamp?: string;
+	/**
+	 * The head the event describes, when the CLI named one (a `ci-all-green`
+	 * carries the head its checks passed on), or the head the adapter checked a
+	 * check event against (check-gate.ts, #143).
+	 */
+	head_sha?: string;
+	/**
+	 * The checks a `run-superseded` notice covers: runs concluded cancelled,
+	 * skipped or stale, so a newer run replaced them and nothing failed.
+	 */
+	superseded_checks?: string[];
 	/** API surface that could not be read ("rest", "graphql", "both") — degraded events. */
 	degraded_surface?: string;
 	degraded_message?: string;

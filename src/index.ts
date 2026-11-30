@@ -55,6 +55,7 @@ import {
 	type MonitorState,
 	emptyMonitorState,
 	updateStateFromNotification,
+	noteReading,
 	linkifyPRRefs,
 	formatFooterStatus,
 	layoutWatchRefs,
@@ -94,6 +95,7 @@ import {
 import { isPRCreateCommand, parsePRUrlsFromOutput, createPRCreateNudge } from "./pr-create-hook";
 import { isIssueCreateCommand, parseIssueUrlsFromOutput, createIssueCreateNudge } from "./issue-create-hook";
 import { type FailureLogInfo, headCommitOid, fetchFailureLogsForCommit, formatFailureLogBlock } from "./failure-logs";
+import { type GateResult, CheckGate, ghHeadSource, isGatedKind } from "./check-gate";
 import {
 	type DeploymentSnapshot,
 	allDeploymentsTerminal,
@@ -141,6 +143,17 @@ export interface ActiveMonitor {
 	failureLogs: FailureLogInfo[];
 	/** True while a failure-log fetch is in flight (dedupes concurrent events). */
 	failureLogsFetching: boolean;
+	/**
+	 * The check gate (#143): a failure notice describes the current head, so
+	 * check events are checked against it. Null for a workflow-run monitor,
+	 * which has no head or checks to gate.
+	 */
+	gate: CheckGate | null;
+	/**
+	 * Events the gate handles are serialized through this chain, so a
+	 * `ci-all-green` never overtakes the failing-checks event it supersedes.
+	 */
+	checkChain: Promise<void>;
 }
 
 interface DeployTrackingState {
@@ -172,6 +185,10 @@ function createActiveMonitor(config: MonitorConfig): ActiveMonitor {
 		failureLogsOid: null,
 		failureLogs: [],
 		failureLogsFetching: false,
+		gate: config.resourceType === "pr"
+			? new CheckGate(ghHeadSource(config), { label: `${config.owner}/${config.repo}#${config.number}` })
+			: null,
+		checkChain: Promise.resolve(),
 	};
 }
 
@@ -198,7 +215,7 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 	const nudgedPRKeys: Set<string> = new Set();
 	const nudgedIssueKeys: Set<string> = new Set();
 	let agentTurnActive = false;
-	let queuedUpdates: Array<{ concise: string; detailed: string; host: string; monitorKey: string; wake: boolean; refKind: "pr" | "issue" }> = [];
+	let queuedUpdates: Array<{ concise: string; detailed: string; host: string; monitorKey: string; wake: boolean; refKind: "pr" | "issue"; stale?: () => boolean }> = [];
 	let queuedPrCreateNudges: Array<{ message: string; host: string }> = [];
 	let queuedIssueCreateNudges: Array<{ message: string; host: string }> = [];
 	let uiCtx: ExtensionUIContext | undefined;
@@ -295,6 +312,9 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 		agentTurnActive = false;
 		if (queuedUpdates.length > 0) {
 			for (const u of queuedUpdates) {
+				// A notice that waited out a turn is delivered only if what it
+				// describes is still true (a merge during the turn retires it).
+				if (u.stale?.()) continue;
 				sendPRNotification(u.concise, u.detailed, { host: u.host, refKind: u.refKind, wake: u.wake });
 			}
 			queuedUpdates = [];
@@ -477,6 +497,10 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 	 */
 	function shouldWake(mon: ActiveMonitor, type: string): boolean {
 		if (type === "first-poll") return false;
+		// A superseded run asks nothing of the reader: it is a statement that a
+		// cancellation replaced a check, not a defect to fix. It still wakes a
+		// watch that names it. (check-gate.ts, #143)
+		if (type === "run-superseded") return mon.config.wakeOn?.some((k) => k === "*" || k.toLowerCase() === type) ?? false;
 		const wakeOn = mon.config.wakeOn;
 		if (!wakeOn) return true;
 		if (wakeOn.length === 0) return false;
@@ -485,6 +509,11 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 
 	function handleNotification(key: string, mon: ActiveMonitor, n: Notification): void {
 		if (mon.exited) return;
+
+		// A merged or closed pull request is not a watch any more (#143): once
+		// the gate has seen that, nothing about it is news. The terminal event
+		// itself still arrives, because it is what says the watch is over.
+		if (mon.gate?.ended && n.type !== "merged" && n.type !== "closed" && n.type !== "issue-closed") return;
 
 		// Suppress duplicate new-commit notifications. The persistent `gh monitor`
 		// process emits each commit once, but a concurrent `gh monitor --once`
@@ -522,6 +551,17 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 			mon.lastDegradedSurface = surface;
 		} else {
 			mon.lastDegradedSurface = null;
+		}
+
+		// Check events describe a commit (#143): the gate decides whether this
+		// head still carries the failure, and turns a cancelled or skipped run
+		// into its own kind. Other events are recorded as they are, but the gate
+		// still sees them, because a new commit invalidates its reading and a
+		// merge or close ends it.
+		mon.gate?.observe(n);
+		if (mon.gate && isGatedKind(n.type)) {
+			void handleGatedEvent(key, mon, n);
+			return;
 		}
 
 		updateStateFromNotification(mon.state, n);
@@ -593,6 +633,78 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 	}
 
 	/**
+	 * Relay one check event through the gate (#143). Gated events run in
+	 * arrival order: a `ci-all-green` must not overtake the failing-checks event
+	 * of the same poll, and a merge must close the gate before a queued failure
+	 * is delivered.
+	 */
+	function handleGatedEvent(key: string, mon: ActiveMonitor, n: Notification): void {
+		const gate = mon.gate;
+		if (!gate) return;
+		mon.checkChain = mon.checkChain.then(async () => {
+			if (mon.exited) return;
+			const result: GateResult = await gate.pass(n);
+			// The head read may have said the pull request is over: nothing about
+			// it is news then, and no notice of this event may be delivered.
+			if (mon.gate?.ended) return;
+			applyGateResult(key, mon, n, result);
+		}).catch((err) => {
+			log(`Check gate error for ${key}: ${err instanceof Error ? err.message : String(err)}`);
+		});
+	}
+
+	/** Fold and deliver what the gate made of an event. */
+	function applyGateResult(key: string, mon: ActiveMonitor, n: Notification, result: GateResult): void {
+		// A check the head reports green is not failing any more, whether or not
+		// this event carried news: the footer must stop saying it does.
+		if (result.resolved.length > 0) {
+			const resolved = new Set(result.resolved);
+			mon.state.failingChecks = mon.state.failingChecks.filter((c) => !resolved.has(c));
+		}
+		if (result.notices.length === 0) {
+			// The event described a commit the head has moved past. It is still a
+			// successful reading of the target, so the status line stays fresh
+			// without any of its flags moving.
+			noteReading(mon.state, n);
+			updateFooter();
+			return;
+		}
+		for (const notice of result.notices) {
+			if (!allowedByWatch(mon, notice.type)) continue;
+			updateStateFromNotification(mon.state, notice);
+			deliverGatedNotice(key, mon, notice);
+		}
+		updateFooter();
+	}
+
+	/**
+	 * Whether the monitor's `events` allowlist admits a notice the gate made.
+	 * `gh monitor` applies the allowlist to what it emits, and `run-superseded`
+	 * is the adapter's own kind, so the adapter has to apply it here: a watch
+	 * that asked for a subset must not receive a kind the subset leaves out.
+	 */
+	function allowedByWatch(mon: ActiveMonitor, type: string): boolean {
+		const events = mon.config.events;
+		if (!events || events.length === 0) return true;
+		return events.some((k) => k === "*" || k.toLowerCase() === type.toLowerCase());
+	}
+
+	/** Deliver one notice the gate produced, with the enrichments each kind gets. */
+	function deliverGatedNotice(key: string, mon: ActiveMonitor, n: Notification): void {
+		if (n.type === "new-failing-checks") {
+			void deliverFailingChecksWithLogs(key, mon, n);
+			return;
+		}
+		const config = mon.config;
+		const refKind = config.resourceType === "issue" ? "issue" : "pr";
+		const concise = n.message;
+		const detailed = n.detail ? `${n.message}\n\n${n.detail}` : n.message;
+		deliver(concise, detailed, config.host, key, shouldWake(mon, n.type), refKind);
+		mon.lastSentUpdate = concise;
+		mon.lastNudgeTime = Date.now();
+	}
+
+	/**
 	 * Deliver a `new-failing-checks` event, enriched with failure-log snippets
 	 * when they can be fetched (#93). Cached per head-commit OID so repeated
 	 * events for the same commit don't re-fetch; fully defensive.
@@ -604,7 +716,7 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 		let detailed = baseDetailed;
 
 		try {
-			const oid = await headCommitOid(config);
+			const oid = n.head_sha ?? await headCommitOid(config);
 			if (oid && !mon.failureLogsFetching) {
 				if (mon.failureLogsOid !== oid) {
 					mon.failureLogsOid = oid;
@@ -624,15 +736,20 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 			log(`Failure-log extraction error for ${key}: ${err instanceof Error ? err.message : String(err)}`);
 		}
 
-		deliver(concise, detailed, config.host, key, shouldWake(mon, n.type), config.resourceType === "issue" ? "issue" : "pr");
+		// The logs take time to fetch. If the pull request merged or closed while
+		// they were in flight, the failure is no longer news (#143).
+		if (mon.exited || mon.gate?.ended) return;
+
+		deliver(concise, detailed, config.host, key, shouldWake(mon, n.type), config.resourceType === "issue" ? "issue" : "pr",
+			() => mon.exited || mon.gate?.ended === true);
 		mon.lastSentUpdate = concise;
 		mon.lastNudgeTime = Date.now();
 	}
 
 	/** Deliver now, or queue for turn_end if the agent is mid-turn. */
-	function deliver(concise: string, detailed: string, host: string, monitorKey: string, wake: boolean, refKind: "pr" | "issue" = "pr"): void {
+	function deliver(concise: string, detailed: string, host: string, monitorKey: string, wake: boolean, refKind: "pr" | "issue" = "pr", stale?: () => boolean): void {
 		if (agentTurnActive) {
-			queuedUpdates.push({ concise, detailed, host, monitorKey, wake, refKind });
+			queuedUpdates.push({ concise, detailed, host, monitorKey, wake, refKind, stale });
 			return;
 		}
 		sendPRNotification(concise, detailed, { host, refKind, wake });
@@ -944,6 +1061,11 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 			const events = await spawnOnce(config);
 			// If not currently monitored, still surface the one-shot result.
 			const mon = monitors.get(key);
+			// One gate for this one-shot pass: its check events are checked
+			// against the head exactly as the persistent loop's events are (#143),
+			// but it shares no history with the loop, so it cannot suppress a
+			// notice the loop has not sent.
+			const oneShot = config.resourceType === "pr" && !mon?.gate ? new CheckGate(ghHeadSource(config)) : null;
 			for (const n of events) {
 				// `gh monitor --once` is a fresh, stateless process: it emits
 				// `first-poll` and re-emits the current conditions (e.g.
@@ -959,6 +1081,30 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 					if (oid && mon && mon.state.lastCommitOid === oid) continue;
 					if (oid && mon) mon.state.lastCommitOid = oid;
 				}
+				// A check event from the one-shot process is checked against the
+				// head exactly as the persistent loop's events are (#143): the
+				// `--once` process reads a fresh snapshot and re-emits conditions
+				// that may belong to a commit the head has moved past. With no live
+				// monitor to hold a gate, the one-shot gets a gate of its own and
+				// no shared history, so it cannot suppress a notice the loop sent.
+				if (oneShot && isGatedKind(n.type)) {
+					const result = await oneShot.pass(n);
+					const allowed = result.notices.filter((notice) => !mon || allowedByWatch(mon, notice.type));
+					if (mon && !mon.exited) for (const notice of allowed) updateStateFromNotification(mon.state, notice);
+					for (const notice of allowed) {
+						const concise = notice.message;
+						const detailed = notice.detail ? `${notice.message}\n\n${notice.detail}` : notice.message;
+						const refKind = config.resourceType === "issue" ? "issue" : "pr";
+						if (agentTurnActive) {
+							queuedUpdates.push({ concise, detailed, host: config.host, monitorKey: key, wake: true, refKind });
+						} else {
+							sendPRNotification(concise, detailed, { host: config.host, refKind, wake: true });
+						}
+					}
+					continue;
+				}
+
+				mon?.gate?.observe(n);
 				if (mon && !mon.exited) updateStateFromNotification(mon.state, n);
 				const concise = n.message;
 				const detailed = n.detail ? `${n.message}\n\n${n.detail}` : n.message;
@@ -1214,7 +1360,7 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 		mode: Type.Optional(Type.Union([Type.Literal("all"), Type.Literal("comments"), Type.Literal("conflicts"), Type.Literal("actions")])),
 		interval: Type.Optional(Type.Number({ description: "Polling interval in seconds (default: 60, minimum: 10)" })),
 		events: Type.Optional(Type.Array(Type.String(), { description: "Per-event-kind allowlist forwarded to `gh monitor --events`. When set, only the listed event kinds are emitted; all others are suppressed. Omit to receive every kind (the default). Entries are notification template keys, e.g. 'conflict', 'new-failing-checks', 'merged', 'closed', 'run-completed'. Matching is case-insensitive; unknown kinds are rejected by the CLI." })),
-		wakeOn: Type.Optional(Type.Array(Type.String(), { description: "Event kinds that wake the agent (start a turn) when emitted, e.g. ['new-failing-checks', 'conflict']. Omit to wake on every event, which is the default and what a watch somebody is waiting on wants. Pass [] to make notifications informational-only: they surface on the next turn and never start one. Pass ['*'] to name every kind explicitly. 'first-poll' never wakes. Matching is case-insensitive." })),
+		wakeOn: Type.Optional(Type.Array(Type.String(), { description: "Event kinds that wake the agent (start a turn) when emitted, e.g. ['new-failing-checks', 'conflict']. Omit to wake on every event, which is the default and what a watch somebody is waiting on wants. Pass [] to make notifications informational-only: they surface on the next turn and never start one. Pass ['*'] to name every kind explicitly. 'first-poll' never wakes, and neither does 'run-superseded' (a cancelled or skipped run that asks nothing of you) unless you name it. Matching is case-insensitive." })),
 		track_deployments: Type.Optional(Type.Boolean({ description: "After the PR merges, keep polling GitHub deployment statuses for the merged commit until they reach a terminal state (success/failure/error/inactive). Default: false." })),
 		value: Type.Optional(Type.String({ description: "For preferences action: JSON string with preference overrides. Omit to read current preferences." })),
 	}) as any;
@@ -1237,7 +1383,7 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 			"Use action='merge' to toggle auto-merge when CI passes (if not disabled by the disableMergeTool preference). When enabled, the monitor will notify you to merge the PR once CI turns green.",
 			"Use action='preferences' to view current preferences or update them with a value parameter.",
 			"The value parameter for preferences is a JSON string. gh-monitor-owned keys: templates (map of event-kind → template string|null), ignoredBots (array of strings), retriggerComments (boolean). Pi-specific keys: disableMergeTool (boolean), prCreateNudge (string), issueCreateNudge (string), ciGreenMerge (string). Set any key to null to reset it to default.",
-			"Event kinds for templates: new-unresolved-threads, new-general-comments, conflict, new-failing-checks, ci-all-green, review-approved, review-changes-requested, review-dismissed, new-commit, merged, closed, first-poll, all-clear, issue-closed, issue-reopened, issue-new-comment, issue-mention, run-queued, run-in-progress, run-completed.",
+			"Event kinds for templates: new-unresolved-threads, new-general-comments, conflict, new-failing-checks, ci-all-green, review-approved, review-changes-requested, review-dismissed, new-commit, merged, closed, first-poll, all-clear, issue-closed, issue-reopened, issue-new-comment, issue-mention, run-queued, run-in-progress, run-completed, run-superseded. `run-superseded` is produced by the adapter for a cancelled or skipped check run and cannot be passed to `--events`.",
 			"Template variables: {owner}, {repo}, {number}, {host}, {prLabel}, {prUrl}, {unresolvedThreads}, {generalComments}, {failingChecks}, {conflict}, {commitOid}, {commitShortOid}, {commitUrl}, {commitAuthor}, {commitCoauthors}, {commitMessageHeadline}, {intervalSec}, {pollMode}, {runId}, {runName}, {runNumber}, {runEvent}, {runStatus}, {runConclusion}, {runBranch}, {runUrl}.",
 			"You may stop monitoring with action='stop', but treat stopping as an explicit last resort: only stop a monitor when it is known to be obsolete or redundant.",
 			"Monitoring runs until the user stops it via /ghpr-monitor off, the agent stops it via action='stop' (last resort only), or the PR is merged/closed (run until completed).",

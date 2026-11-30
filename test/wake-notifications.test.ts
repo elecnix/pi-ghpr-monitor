@@ -122,11 +122,11 @@ describe("delivery paths", () => {
 		expect(block).toContain("display: !delivery || options?.displayOnly ? true : false");
 	});
 
-	it("deliver() queues with the wake flag and passes it through", () => {
+	it("deliver() queues with the wake flag, the ref kind and the staleness test", () => {
 		const start = src.indexOf("function deliver(");
 		const end = src.indexOf("function handleExit", start);
 		const block = src.slice(start, end);
-		expect(block).toContain("queuedUpdates.push({ concise, detailed, host, monitorKey, wake, refKind });");
+		expect(block).toContain("queuedUpdates.push({ concise, detailed, host, monitorKey, wake, refKind, stale });");
 		expect(block).toContain("sendPRNotification(concise, detailed, { host, refKind, wake });");
 	});
 

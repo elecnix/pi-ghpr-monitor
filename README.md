@@ -191,13 +191,23 @@ The extension shells out to [`gh monitor`](https://github.com/elecnix/gh-monitor
 
 - **Unresolved review threads** — new comments that need attention
 - **Merge conflicts** — the PR can't be merged
-- **Failing CI checks** — builds or tests are broken
+- **Failing CI checks** — builds or tests are broken, checked against the commit the pull request's head points at now
 - **Pending CI checks** — checks still running
 - **General comments** — including bot comments (filterable via 👍 reaction)
 - **New commits** — a new commit nudges the agent to re-check the PR description, naming the author and any co-authors
 - **PR state** — merged or closed PRs trigger automatic shutdown
 
 When conditions change between polls, it formats a human-readable update and delivers it to the agent via `pi.sendUserMessage()` so it reaches the LLM even on fresh sessions. A concise summary is also shown in the TUI via a custom message renderer registered for the `ghpr-monitor` custom type.
+
+## A failure notice describes the head
+
+A notifier that reports things which are not failures trains its reader to ignore it. The adapter now checks two kinds of event against the pull request's current head before it delivers them ([#143](https://github.com/elecnix/pi-ghpr-monitor/issues/143)).
+
+**An annotation belongs to the commit whose check run produced it.** The adapter reads the current head and the annotations GitHub reports for that head's runs, and sends an annotation only while the head's own run still reports it. A push that fixes the failing lines moves the head past the commit, and the earlier notice stops arriving. After a merge or a close, the adapter sends nothing more about that pull request.
+
+**A cancelled run is not a failure.** A run concluded `cancelled`, `skipped` or `stale` reached no verdict on the code, and a concurrency group replacing a queued run is the group doing its job. The adapter reports that event as `run-superseded`, with the checks and their conclusions, and its text avoids the word failure. A superseded run calls for nothing, so it shows in the TUI with no turn started unless `wakeOn` names `run-superseded`.
+
+When the API read fails, the event passes through unchanged, because a failure the adapter can't check is a failure it still delivers. A check name with no run on the head passes through too, unless the head reports a newer verdict for that name. One check failing on the current head reads exactly as it did before.
 
 ## Configuration
 
@@ -236,7 +246,7 @@ ghpr-monitor(action='start', url='owner/repo#42', events=['conflict','new-failin
 ghpr-monitor(action='start', owner='owner', repo='repo', run_id=30433642, events=['run-completed'])
 ```
 
-The recognised event kinds are the notification template keys: `new-unresolved-threads`, `new-general-comments`, `conflict`, `new-failing-checks`, `ci-all-green`, `review-approved`, `review-changes-requested`, `review-dismissed`, `new-commit`, `merged`, `closed`, `first-poll`, `all-clear`, `issue-closed`, `issue-reopened`, `issue-new-comment`, `issue-mention`, `run-queued`, `run-in-progress`, `run-completed`, `repo-new-pr`, `repo-new-issue`. Matching is case-insensitive. Omit `events` to receive everything; an empty array is treated the same as omitting it (the CLI rejects an empty `--events` value, so the adapter does not forward one). Unknown kinds are rejected by `gh monitor` with a clear error.
+The recognised event kinds are the notification template keys: `new-unresolved-threads`, `new-general-comments`, `conflict`, `new-failing-checks`, `ci-all-green`, `review-approved`, `review-changes-requested`, `review-dismissed`, `new-commit`, `merged`, `closed`, `first-poll`, `all-clear`, `issue-closed`, `issue-reopened`, `issue-new-comment`, `issue-mention`, `run-queued`, `run-in-progress`, `run-completed`, `repo-new-pr`, `repo-new-issue`. The adapter checks a pull request's check events against the current head before delivery. A cancelled or skipped run arrives as `run-superseded`, a kind the adapter produces rather than `gh monitor`, so an allowlist suppresses it by leaving it out. Matching is case-insensitive. Omit `events` to receive everything; an empty array is treated the same as omitting it (the CLI rejects an empty `--events` value, so the adapter does not forward one). Unknown kinds are rejected by `gh monitor` with a clear error.
 
 ## Development
 
