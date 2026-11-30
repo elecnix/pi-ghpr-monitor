@@ -59,6 +59,8 @@ export interface HeadStatus {
 	context: string;
 	/** `error`, `failure`, `pending` or `success`. */
 	state: string;
+	/** When GitHub last updated the context, for picking the newest entry. */
+	updatedAt?: string;
 }
 
 /** The check state of a pull request's current head. */
@@ -111,14 +113,16 @@ function runIdOf(verdict: CheckVerdict): number {
 	return "run" in verdict && verdict.run ? verdict.run.id : 0;
 }
 
-/**
- * The newest attempt of one check name that reached a verdict, or null when
- * none did. Annotations are matched against this run: it is the one whose
- * output GitHub reports for the head, whether it concluded pass or fail.
- */
-export function newestSettledRun(name: string, head: HeadReading): HeadCheckRun | null {
-	const runs = newestFirst(head.checkRuns.filter((r) => r.name === name));
-	return runs.find(isSettled) ?? null;
+/** Statuses of one context, newest first: by update time when given, then by order. */
+function newestFirstStatus(statuses: HeadStatus[]): HeadStatus[] {
+	return [...statuses].sort((a, b) => {
+		const at = a.updatedAt ?? "";
+		const bt = b.updatedAt ?? "";
+		if (at === bt) return 0;
+		if (!at) return 1;
+		if (!bt) return -1;
+		return bt.localeCompare(at);
+	});
 }
 
 /**
@@ -201,9 +205,12 @@ function isPassing(run: HeadCheckRun): boolean {
 export function verdictOfName(name: string, head: HeadReading): CheckVerdict {
 	const runs = newestFirst(head.checkRuns.filter((r) => r.name === name));
 	if (runs.length === 0) {
-		const statuses = head.statuses.filter((s) => s.context === name);
+		// The combined-status payload lists a context once per state, newest
+		// first, so the newest entry is the one that decides. Ordering by
+		// updatedAt keeps that true when a payload is read in another order.
+		const statuses = newestFirstStatus(head.statuses.filter((s) => s.context === name));
 		if (statuses.length === 0) return { kind: "absent" };
-		const state = (statuses.at(-1)!.state || "").toLowerCase();
+		const state = (statuses[0]!.state || "").toLowerCase();
 		if (state === "failure" || state === "error") return { kind: "failing", run: null };
 		if (state === "pending") return { kind: "pending" };
 		return { kind: "passing", run: null };
@@ -347,10 +354,15 @@ export class CheckGate {
 		}
 	}
 
-	/** Read the head, reusing a reading younger than the TTL. */
-	async readHead(): Promise<HeadReading | null> {
+	/**
+	 * Read the head, reusing a reading younger than the TTL.
+	 *
+	 * `fresh` skips the cache: an explicit check is a request for the state of
+	 * the pull request now, not the state a poll read a moment ago.
+	 */
+	async readHead(fresh = false): Promise<HeadReading | null> {
 		const cached = this.cached;
-		if (cached && this.ttlMs > 0 && this.now() - cached.at < this.ttlMs) return cached.read;
+		if (!fresh && cached && this.ttlMs > 0 && this.now() - cached.at < this.ttlMs) return cached.read;
 		const read = await this.source.head().catch(() => null);
 		if (!read) return null;
 		if (read.ended) this.ended = true;
@@ -371,7 +383,7 @@ export class CheckGate {
 	 * are checked against the head; `ci-all-green` passes through, and carries
 	 * its head for the caller. Anything else passes through untouched.
 	 */
-	async pass(n: Notification): Promise<GateResult> {
+	async pass(n: Notification, opts: { fresh?: boolean } = {}): Promise<GateResult> {
 		if (this.ended) return { notices: [], headSha: this.seenHead, resolved: [] };
 
 		// An event that names a head is news only while that head is the current
@@ -381,10 +393,17 @@ export class CheckGate {
 		}
 
 		const gated = isGatedKind(n.type);
-		const head = gated ? await this.readHead() : null;
+		const head = gated ? await this.readHead(opts.fresh === true) : null;
 		if (gated && !head) return { notices: [n], headSha: null, resolved: [] };
 		if (head?.ended) {
 			this.ended = true;
+			return { notices: [], headSha: head.sha, resolved: [] };
+		}
+
+		// An event that names a head is news only while that head is the one the
+		// API reads now. `seenHead` can lag a push (it moves only on a
+		// `new-commit` event), so the read head is the authority.
+		if (n.head_sha && head && !sameCommit(n.head_sha, head.sha)) {
 			return { notices: [], headSha: head.sha, resolved: [] };
 		}
 
@@ -483,10 +502,11 @@ export class CheckGate {
 			// its annotation describes a run that did not finish, not a defect. A
 			// pending run's annotation describes an unfinished attempt.
 			if (verdict.kind === "superseded" || verdict.kind === "pending" || verdict.kind === "absent") continue;
-			// The newest settled attempt is the one GitHub reports annotations for,
-			// whether it passed (a warning on a green check is still this head's)
-			// or failed.
-			const run = newestSettledRun(block.check, head);
+			// The attempt the verdict rests on is the one GitHub reports
+			// annotations for, whether it passed (a warning on a green check is
+			// still this head's) or failed. A later cancellation carries no
+			// verdict and no annotations, so it is not the run to ask.
+			const run = verdict.kind === "failing" || verdict.kind === "passing" ? verdict.run : null;
 			if (!run) continue;
 			const known = await this.annotationsOf(run.id);
 			// GitHub could not be read: keep the block rather than invent silence.

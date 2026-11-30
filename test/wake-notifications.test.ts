@@ -140,7 +140,10 @@ describe("delivery paths", () => {
 
 	it("forceCheck results wake (user-initiated check)", () => {
 		const start = src.indexOf("async function forceCheck");
-		const block = src.slice(start, start + 3000);
+		// The whole function: a fixed character window breaks whenever a comment
+		// above the delivery makes it longer, which says nothing about the code.
+		const end = src.indexOf("\n\t}", src.indexOf("Check failed for", start));
+		const block = src.slice(start, end);
 		expect(block).toContain("sendPRNotification(concise, detailed, { host: config.host, refKind, wake: true });");
 	});
 

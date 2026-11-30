@@ -655,14 +655,20 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 		});
 	}
 
+	/**
+	 * Drop the checks a gated event found green on the head. They are not
+	 * failing any more, whether or not the event carried news, so the footer
+	 * must stop saying they are.
+	 */
+	function applyResolved(mon: ActiveMonitor, result: GateResult): void {
+		if (result.resolved.length === 0) return;
+		const resolved = new Set(result.resolved);
+		mon.state.failingChecks = mon.state.failingChecks.filter((c) => !resolved.has(c));
+	}
+
 	/** Fold and deliver what the gate made of an event. */
 	function applyGateResult(key: string, mon: ActiveMonitor, n: Notification, result: GateResult): void {
-		// A check the head reports green is not failing any more, whether or not
-		// this event carried news: the footer must stop saying it does.
-		if (result.resolved.length > 0) {
-			const resolved = new Set(result.resolved);
-			mon.state.failingChecks = mon.state.failingChecks.filter((c) => !resolved.has(c));
-		}
+		applyResolved(mon, result);
 		if (result.notices.length === 0) {
 			// The event described a commit the head has moved past. It is still a
 			// successful reading of the target, so the status line stays fresh
@@ -717,7 +723,8 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 			return;
 		}
 
-		deliver(concise, detailed, config.host, key, shouldWake(mon, n.type), refKind);
+		deliver(concise, detailed, config.host, key, shouldWake(mon, n.type), refKind,
+			() => mon.exited || mon.gate?.ended === true);
 		mon.lastSentUpdate = concise;
 		mon.lastNudgeTime = Date.now();
 	}
@@ -1113,8 +1120,11 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 				// no shared history, so it cannot suppress a notice the loop sent.
 				if (checkGate && isGatedKind(n.type)) {
 					checkGate.observe(n);
-					const result = await checkGate.pass(n);
+					// A user-initiated check reads the head now, not the reading a
+					// poll took a few seconds ago.
+					const result = await checkGate.pass(n, { fresh: true });
 					const allowed = result.notices.filter((notice) => !mon || allowedByWatch(mon, notice.type));
+					if (mon && !mon.exited) applyResolved(mon, result);
 					if (mon && !mon.exited) for (const notice of allowed) updateStateFromNotification(mon.state, notice);
 					for (const notice of allowed) {
 						const concise = notice.message;

@@ -274,6 +274,45 @@ describe("CheckGate pins an annotation to the head it came from", () => {
 		expect(gate.ended).toBe(true);
 	});
 
+	it("drops a green whose head the read head has moved past", async () => {
+		const gate = gateOver(headB);
+		const out = await gate.pass({
+			type: "ci-all-green",
+			pr_label: "octo/demo#42",
+			message: "✅ CI green on octo/demo#42 at 8f32433: 1 checks passed (typecheck), none failing or pending",
+			head_sha: SHA_A,
+		});
+		expect(out.notices).toEqual([]);
+	});
+
+	it("reads the newest commit status for a context, not the first in the payload", async () => {
+		const gate = gateOver(() => ({
+			sha: SHA_A,
+			ended: false,
+			checkRuns: [],
+			statuses: [
+				{ context: "ci/legacy", state: "failure", updatedAt: "2026-11-29T22:10:00Z" },
+				{ context: "ci/legacy", state: "success", updatedAt: "2026-11-29T22:00:00Z" },
+			],
+		}));
+		const out = await gate.pass(failing(["ci/legacy"]));
+		expect(out.notices.map((n) => n.type)).toEqual(["new-failing-checks"]);
+	});
+
+	it("matches an annotation against the attempt that decided the check, not a later cancellation", async () => {
+		const gate = gateOver(() => ({
+			sha: SHA_A,
+			ended: false,
+			checkRuns: [
+				{ id: 801, name: "typecheck", status: "completed", conclusion: "failure", startedAt: "2026-11-29T22:00:00Z", annotations: 1 },
+				{ id: 802, name: "typecheck", status: "completed", conclusion: "cancelled", startedAt: "2026-11-29T22:05:00Z", annotations: 0 },
+			],
+			statuses: [],
+		}), { 801: [ANNOTATION_REST[0]!], 802: [] });
+		const out = await gate.pass(annotations([ANNOTATION_25]));
+		expect(out.notices).toHaveLength(1);
+	});
+
 	it("delivers a warning annotation carried by a passing check of this head", async () => {
 		const warn: AnnotationReading[] = [{ path: "src/a.ts", line: 7, level: "warning", title: "", message: "Prefer const over let" }];
 		const gate = gateOver(() => ({
@@ -482,6 +521,43 @@ describe("the extension relays only failures of the current head", () => {
 		expect(status.details.monitors[0].state.failingChecks).toEqual([]);
 		expect(status.content[0].text).toContain("✨ Open, all clear");
 		expect(pi.status).not.toContain("❌");
+	});
+
+	it("drops a queued green notice when the pull request merges before the turn ends", async () => {
+		liveHead = headB();
+		const { pi } = await watch();
+		const call = spawnCalls.at(-1)!;
+		await pi.emit("turn_start");
+		call.onNotification({
+			type: "ci-all-green",
+			pr_label: "octo/demo#42",
+			message: "✅ CI green on octo/demo#42 at 4b89708: 1 checks passed (typecheck), none failing or pending",
+			head_sha: SHA_B,
+		});
+		// Let the green notice reach the queue first, then merge.
+		await settle();
+		call.onNotification({ type: "merged", pr_label: "octo/demo#42", message: "🔀 PR octo/demo#42 was merged. Monitoring stopped." });
+		await settle();
+		await pi.emit("turn_end");
+		expect(pi.bodies().filter((b) => b.includes("CI green"))).toEqual([]);
+		expect(pi.bodies().some((b) => b.includes("was merged"))).toBe(true);
+	});
+
+	it("clears a check the manual check finds green", async () => {
+		liveHead = headA();
+		const { pi } = await watch();
+		await feedFailing(pi, "typecheck");
+		await pi.tool({ action: "check", url: "octo/demo#42" });
+		let status = await pi.tool({ action: "status" });
+		expect(status.details.monitors[0].state.failingChecks).toEqual(["typecheck"]);
+
+		// The stateless --once process re-emits the old failure; the head says
+		// the check passes now, so the check leaves the failing list.
+		liveHead = headB();
+		onceEvents = [failing(["typecheck"])];
+		await pi.tool({ action: "check", url: "octo/demo#42" });
+		status = await pi.tool({ action: "status" });
+		expect(status.details.monitors[0].state.failingChecks).toEqual([]);
 	});
 
 	it("keeps the auto-merge nudge on a gated green notice", async () => {
