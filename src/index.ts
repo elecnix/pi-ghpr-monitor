@@ -886,11 +886,15 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 		// current width and can wrap whole refs.
 		//
 		// The footer status is set first as the fallback for a UI that renders
-		// no widget (an RPC client is sent widget lines, and a client that
-		// ignores the widget would otherwise show nothing at all). The factory
-		// clears it whenever the UI actually builds the component, so this does
-		// not depend on how soon the UI calls the factory: whichever happens, the
-		// status ends up empty exactly when a widget is rendering the refs.
+		// no widget, and the factory clears it whenever the UI builds the
+		// component, so nothing depends on how soon the UI calls the factory:
+		// the status ends up empty exactly when a widget renders the refs.
+		//
+		// RPC mode keeps the status, because its setWidget emits only for
+		// `undefined` or a string array and ignores a component factory, so the
+		// factory never runs there. pi documents that in docs/extensions.md
+		// ("Only string arrays are supported in RPC mode; component factories
+		// are ignored"), and the RPC case of test/watch-refs.test.ts pins it.
 		uiCtx.setStatus("ghpr-monitor", refs.join(" "));
 		uiCtx.setWidget(
 			"ghpr-monitor",
