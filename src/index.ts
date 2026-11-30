@@ -644,9 +644,11 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 		mon.checkChain = mon.checkChain.then(async () => {
 			if (mon.exited) return;
 			const result: GateResult = await gate.pass(n);
-			// The head read may have said the pull request is over: nothing about
-			// it is news then, and no notice of this event may be delivered.
-			if (mon.gate?.ended) return;
+			// The read awaited, so the watch may have stopped in the meantime: the
+			// head read may say the pull request is over, and the user may have
+			// stopped the watch. Either way no notice of this event may be
+			// delivered.
+			if (mon.exited || mon.gate?.ended) return;
 			applyGateResult(key, mon, n, result);
 		}).catch((err) => {
 			log(`Check gate error for ${key}: ${err instanceof Error ? err.message : String(err)}`);
@@ -691,14 +693,30 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 
 	/** Deliver one notice the gate produced, with the enrichments each kind gets. */
 	function deliverGatedNotice(key: string, mon: ActiveMonitor, n: Notification): void {
-		if (n.type === "new-failing-checks") {
-			void deliverFailingChecksWithLogs(key, mon, n);
-			return;
-		}
 		const config = mon.config;
 		const refKind = config.resourceType === "issue" ? "issue" : "pr";
 		const concise = n.message;
-		const detailed = n.detail ? `${n.message}\n\n${n.detail}` : n.message;
+		let detailed = n.detail ? `${n.message}\n\n${n.detail}` : n.message;
+
+		// The same auto-merge nudge the ungated path sends: a green notice is
+		// gated too, so this branch is where a watch that asked for a merge
+		// prompt gets it.
+		if (n.type === "ci-all-green" && config.autoMerge && !mon.autoMergeNotified) {
+			mon.autoMergeNotified = true;
+			const mergeMsg = interpolatePref(
+				getAdapterPref("ciGreenMerge", currentAdapterPrefs) as string,
+				makePrefVars(config, n),
+			);
+			detailed = `${detailed}\n\n${mergeMsg}`;
+		}
+
+		// A failure resets the auto-merge flag so a later green can nudge again.
+		if (n.type === "new-failing-checks") {
+			mon.autoMergeNotified = false;
+			void deliverFailingChecksWithLogs(key, mon, n);
+			return;
+		}
+
 		deliver(concise, detailed, config.host, key, shouldWake(mon, n.type), refKind);
 		mon.lastSentUpdate = concise;
 		mon.lastNudgeTime = Date.now();
@@ -1061,11 +1079,17 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 			const events = await spawnOnce(config);
 			// If not currently monitored, still surface the one-shot result.
 			const mon = monitors.get(key);
-			// One gate for this one-shot pass: its check events are checked
-			// against the head exactly as the persistent loop's events are (#143),
-			// but it shares no history with the loop, so it cannot suppress a
-			// notice the loop has not sent.
-			const oneShot = config.resourceType === "pr" && !mon?.gate ? new CheckGate(ghHeadSource(config)) : null;
+			// `--once` is a second, stateless reader of the same pull request, so
+			// its check events pass the same gate the persistent loop uses: one
+			// gate holds what this head already reported, and a `/ghpr-monitor
+			// check` cannot re-deliver a failure the loop already sent (#143).
+			// With no live monitor to borrow one from, the pass gets its own.
+			const oneShot = mon?.gate
+				? null
+				: config.resourceType === "pr"
+					? new CheckGate(ghHeadSource(config), { label: `${config.owner}/${config.repo}#${config.number}` })
+					: null;
+			const checkGate = mon?.gate ?? oneShot;
 			for (const n of events) {
 				// `gh monitor --once` is a fresh, stateless process: it emits
 				// `first-poll` and re-emits the current conditions (e.g.
@@ -1087,8 +1111,9 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 				// that may belong to a commit the head has moved past. With no live
 				// monitor to hold a gate, the one-shot gets a gate of its own and
 				// no shared history, so it cannot suppress a notice the loop sent.
-				if (oneShot && isGatedKind(n.type)) {
-					const result = await oneShot.pass(n);
+				if (checkGate && isGatedKind(n.type)) {
+					checkGate.observe(n);
+					const result = await checkGate.pass(n);
 					const allowed = result.notices.filter((notice) => !mon || allowedByWatch(mon, notice.type));
 					if (mon && !mon.exited) for (const notice of allowed) updateStateFromNotification(mon.state, notice);
 					for (const notice of allowed) {

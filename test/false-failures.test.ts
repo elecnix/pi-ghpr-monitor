@@ -32,13 +32,14 @@ interface SpawnCall {
 	onExit: (code: number | null, stderr: string) => void;
 }
 const spawnCalls: SpawnCall[] = [];
+let onceEvents: Notification[] = [];
 
 vi.mock("../src/gh-monitor-bridge", () => ({
 	spawnMonitor: (_config: MonitorConfig, handlers: SpawnCall) => {
 		spawnCalls.push({ onNotification: handlers.onNotification, onExit: handlers.onExit });
 		return { abort: () => {}, child: {} };
 	},
-	spawnOnce: async () => [],
+	spawnOnce: async () => onceEvents,
 	resetInstance: () => {},
 	prefsGet: async () => ({ templates: {}, ignoredBots: [], retriggerComments: false }),
 	prefsSet: async () => ({ templates: {}, ignoredBots: [], retriggerComments: false }),
@@ -59,6 +60,8 @@ vi.mock("../src/failure-logs", async (importOriginal) => {
 let liveHead: HeadReading | null = null;
 let liveAnnotations: Record<number, AnnotationReading[]> = {};
 let headReads = 0;
+/** When set, the fake head read waits on it, so a test can act mid-read. */
+let headGate: Promise<void> | null = null;
 
 vi.mock("../src/check-gate", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../src/check-gate")>();
@@ -68,7 +71,11 @@ vi.mock("../src/check-gate", async (importOriginal) => {
 		// the head the fake API serves. Everything the gate does with the
 		// reading is the real implementation.
 		ghHeadSource: () => ({
-			head: async () => { headReads++; return liveHead; },
+			head: async () => {
+				headReads++;
+				if (headGate) await headGate;
+				return liveHead;
+			},
 			annotations: async (runId: number) => liveAnnotations[runId] ?? null,
 		}),
 	};
@@ -205,6 +212,8 @@ function gateOver(read: () => HeadReading | null, notes: Record<number, Annotati
 
 beforeEach(() => {
 	spawnCalls.length = 0;
+	onceEvents = [];
+	headGate = null;
 	liveHead = null;
 	liveAnnotations = {};
 	headReads = 0;
@@ -349,6 +358,21 @@ describe("CheckGate reads a cancelled run as superseded, not failing", () => {
 		expect(out.notices.map((n) => n.type)).toEqual(["new-failing-checks"]);
 	});
 
+	it("lets a passing rerun decide over an older failing attempt", async () => {
+		const gate = gateOver(() => ({
+			sha: SHA_A,
+			ended: false,
+			checkRuns: [
+				{ id: 701, name: "test", status: "completed", conclusion: "failure", startedAt: "2026-11-29T22:00:00Z", annotations: 0 },
+				{ id: 702, name: "test", status: "completed", conclusion: "success", startedAt: "2026-11-29T22:05:00Z", annotations: 0 },
+			],
+			statuses: [],
+		}));
+		const out = await gate.pass(failing(["test"]));
+		expect(out.notices).toEqual([]);
+		expect(out.resolved).toEqual(["test"]);
+	});
+
 	it("says nothing about a check whose replacement run is still in progress", async () => {
 		const gate = gateOver(() => ({
 			sha: SHA_A,
@@ -377,6 +401,14 @@ async function watch(): Promise<{ pi: FakePi; feed: (n: Notification) => Promise
 			await settle();
 		},
 	};
+}
+
+/** Deliver a failing-checks event and let it land, for tests that need history. */
+async function feedFailing(pi: FakePi, check: string): Promise<void> {
+	const call = spawnCalls.at(-1)!;
+	call.onNotification(failing([check]));
+	await settle();
+	void pi;
 }
 
 describe("the extension relays only failures of the current head", () => {
@@ -452,6 +484,53 @@ describe("the extension relays only failures of the current head", () => {
 		expect(pi.status).not.toContain("❌");
 	});
 
+	it("keeps the auto-merge nudge on a gated green notice", async () => {
+		liveHead = headB();
+		const { pi, feed } = await watch();
+		await pi.tool({ action: "merge", url: "octo/demo#42" });
+		await feed({
+			type: "ci-all-green",
+			pr_label: "octo/demo#42",
+			message: "✅ CI green on octo/demo#42 at 4b89708: 1 checks passed (typecheck), none failing or pending",
+			head_sha: SHA_B,
+		});
+		const green = pi.bodies().find((b) => b.includes("CI green"));
+		expect(green).toContain("consider merging now");
+	});
+
+	it("checks a one-shot --once event against the live monitor's gate", async () => {
+		liveHead = headA();
+		const { pi } = await watch();
+		await feedFailing(pi, "typecheck");
+		await settle();
+		const before = pi.sent.length;
+		expect(before).toBeGreaterThan(0);
+		// The stateless --once process re-reads the same failing check. A gate of
+		// its own would send it again; the live monitor's gate has seen this head.
+		onceEvents = [failing(["typecheck"])];
+		await pi.tool({ action: "check", url: "octo/demo#42" });
+		await settle();
+		expect(pi.sent.length).toBe(before);
+	});
+
+	it("sends nothing when the watch is stopped while the head read is in flight", async () => {
+		liveHead = headA();
+		let release!: () => void;
+		headGate = new Promise<void>((r) => { release = r; });
+		const pi = new FakePi();
+		await pi.emit("session_start", { reason: "startup" });
+		await pi.tool({ action: "start", url: "octo/demo#42" });
+		const call = spawnCalls.at(-1)!;
+		call.onNotification(annotations([ANNOTATION_25]));
+		// Let the chain reach the head read, so the stop lands mid-read.
+		await settle();
+		expect(headReads).toBe(1);
+		await pi.tool({ action: "stop", url: "octo/demo#42" });
+		release();
+		await settle();
+		expect(pi.bodies()).toEqual([]);
+	});
+
 	it("suppresses run-superseded when the events allowlist leaves it out", async () => {
 		liveHead = {
 			sha: SHA_A,
@@ -487,6 +566,24 @@ describe("the extension relays only failures of the current head", () => {
 		expect(pi.status).toBe(
 			"📡 \x1b]8;;https://github.com/octo/demo/pull/42\x1b\\octo/demo#42\x1b]8;;\x1b\\ ❌",
 		);
+	});
+});
+
+describe("a degraded notice", () => {
+	it("never moves the reading time but still carries the counts it was sent with", async () => {
+		const { emptyMonitorState, updateStateFromNotification } = await import("../src/render");
+		const state = emptyMonitorState();
+		state.lastChecked = new Date("2026-11-29T22:00:00Z");
+		updateStateFromNotification(state, {
+			type: "degraded",
+			message: "⚠️ API degraded (rest): 502",
+			degraded_surface: "rest",
+			unresolved_threads: 5,
+			general_comments: 2,
+		});
+		expect(state.lastChecked?.toISOString()).toBe("2026-11-29T22:00:00.000Z");
+		expect(state.unresolvedThreads).toBe(5);
+		expect(state.generalComments).toBe(2);
 	});
 });
 

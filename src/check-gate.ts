@@ -211,14 +211,13 @@ export function verdictOfName(name: string, head: HeadReading): CheckVerdict {
 
 	if (!isSettled(runs[0]!)) return { kind: "pending" };
 
-	// A cancellation never hides a real verdict on the same head: the head
-	// carries a failure, so a later run that was cancelled and returned no
-	// verdict did not turn it green.
-	const failingRun = runs.find(isFailing);
-	if (failingRun) return { kind: "failing", run: failingRun };
-
-	const passingRun = runs.find(isPassing);
-	if (passingRun) return { kind: "passing", run: passingRun };
+	// The newest attempt that reached a verdict decides, so a rerun that passed
+	// clears an earlier failure. A cancellation is not a verdict, so it is
+	// skipped rather than allowed to hide the attempt before it: a run that
+	// failed and was later cancelled did not turn the check green.
+	const decisive = runs.find((run) => isSettled(run) && !isSuperseded(run));
+	if (decisive && isFailing(decisive)) return { kind: "failing", run: decisive };
+	if (decisive && isPassing(decisive)) return { kind: "passing", run: decisive };
 
 	const supersededRun = runs.find(isSuperseded);
 	if (supersededRun) return { kind: "superseded", run: supersededRun };

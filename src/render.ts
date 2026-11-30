@@ -235,15 +235,15 @@ export function updateStateFromNotification(state: MonitorState, n: Notification
  * (check-gate.ts, #143).
  */
 export function noteReading(state: MonitorState, n: Notification): void {
-	// A degraded notice reports a read that failed, so it is not a reading
-	// either. Everything else carries the state the CLI just observed.
-	if (n.type === "degraded") return;
-
-	// A timestamp the CLI sent but that does not parse still marks a reading
-	// that just arrived: take the delivery time rather than storing an
-	// Invalid Date, which would render as "NaN days ago".
-	const at = n.timestamp ? new Date(n.timestamp) : new Date();
-	state.lastChecked = Number.isNaN(at.getTime()) ? new Date() : at;
+	// A degraded notice reports a read that failed, so it is not a reading and
+	// must not move the reading time. Everything else carries the state the CLI
+	// just observed, and a timestamp the CLI sent but that does not parse still
+	// marks a reading that just arrived: take the delivery time rather than
+	// storing an Invalid Date, which would render as "NaN days ago".
+	if (n.type !== "degraded") {
+		const at = n.timestamp ? new Date(n.timestamp) : new Date();
+		state.lastChecked = Number.isNaN(at.getTime()) ? new Date() : at;
+	}
 
 	// Counts are present on PR (and issue) notifications.
 	if (typeof n.unresolved_threads === "number") state.unresolvedThreads = n.unresolved_threads;
