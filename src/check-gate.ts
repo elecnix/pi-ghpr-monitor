@@ -252,7 +252,12 @@ export function splitAnnotationBlocks(detail: string, checkNames: readonly strin
 	let current: { check: string; lines: string[] } | null = null;
 
 	for (const line of lines) {
-		const check = names.find((name) => line.startsWith(`${name} [`));
+		const check = names.find((name) => line.startsWith(`${name} [`))
+			// A line that names a check this head does not have is still a new
+			// annotation, not a continuation of the block before it. It becomes
+			// its own block, so the gate can drop it as stale instead of letting
+			// it ride along inside a block it keeps.
+			?? line.match(/^(.+?) \[(?:failure|warning|notice|error)\]/i)?.[1]?.trim();
 		if (check) {
 			if (current) blocks.push({ check: current.check, text: current.lines.join("\n") });
 			current = { check, lines: [line] };

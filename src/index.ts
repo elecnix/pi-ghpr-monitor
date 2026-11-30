@@ -686,6 +686,24 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 	}
 
 	/**
+	 * Run one gated event through the monitor's own chain, so a one-shot check
+	 * and the poll loop cannot interleave: the chain's order is the order the
+	 * events arrived in, which is what makes `ci-all-green` land after the
+	 * failing-checks event it supersedes.
+	 */
+	function passInOrder(
+		mon: ActiveMonitor | undefined,
+		gate: CheckGate,
+		n: Notification,
+		opts: { fresh?: boolean } = {},
+	): Promise<GateResult> {
+		if (!mon || mon.gate !== gate) return gate.pass(n, opts);
+		const run = mon.checkChain.then(() => gate.pass(n, opts));
+		mon.checkChain = run.then(() => undefined, () => undefined);
+		return run;
+	}
+
+	/**
 	 * Whether the monitor's `events` allowlist admits a notice the gate made.
 	 * `gh monitor` applies the allowlist to what it emits, and `run-superseded`
 	 * is the adapter's own kind, so the adapter has to apply it here: a watch
@@ -1121,8 +1139,9 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 				if (checkGate && isGatedKind(n.type)) {
 					checkGate.observe(n);
 					// A user-initiated check reads the head now, not the reading a
-					// poll took a few seconds ago.
-					const result = await checkGate.pass(n, { fresh: true });
+					// poll took a few seconds ago, and it takes its turn in the
+					// monitor's chain so it cannot overtake the loop's event.
+					const result = await passInOrder(mon, checkGate, n, { fresh: true });
 					const allowed = result.notices.filter((notice) => !mon || allowedByWatch(mon, notice.type));
 					if (mon && !mon.exited) applyResolved(mon, result);
 					if (mon && !mon.exited) for (const notice of allowed) updateStateFromNotification(mon.state, notice);
@@ -1131,7 +1150,15 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 						const detailed = notice.detail ? `${notice.message}\n\n${notice.detail}` : notice.message;
 						const refKind = config.resourceType === "issue" ? "issue" : "pr";
 						if (agentTurnActive) {
-							queuedUpdates.push({ concise, detailed, host: config.host, monitorKey: key, wake: true, refKind });
+							queuedUpdates.push({
+								concise,
+								detailed,
+								host: config.host,
+								monitorKey: key,
+								wake: true,
+								refKind,
+								stale: () => mon !== undefined && (mon.exited || mon.gate?.ended === true),
+							});
 						} else {
 							sendPRNotification(concise, detailed, { host: config.host, refKind, wake: true });
 						}

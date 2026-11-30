@@ -290,13 +290,25 @@ describe("CheckGate pins an annotation to the head it came from", () => {
 			sha: SHA_A,
 			ended: false,
 			checkRuns: [],
+			// Payload order and update time disagree, so reading the first entry
+			// would decide on the old success and hide the failure.
 			statuses: [
-				{ context: "ci/legacy", state: "failure", updatedAt: "2026-11-29T22:10:00Z" },
 				{ context: "ci/legacy", state: "success", updatedAt: "2026-11-29T22:00:00Z" },
+				{ context: "ci/legacy", state: "failure", updatedAt: "2026-11-29T22:10:00Z" },
 			],
 		}));
 		const out = await gate.pass(failing(["ci/legacy"]));
 		expect(out.notices.map((n) => n.type)).toEqual(["new-failing-checks"]);
+	});
+
+	it("does not fold an annotation line for another check into the block before it", async () => {
+		const gate = gateOver(headA, { 101: [ANNOTATION_REST[0]!] });
+		const out = await gate.pass(annotations([
+			ANNOTATION_25,
+			"oldcheck [FAILURE] src/gone.ts:3:  — from a check this head does not have",
+		]));
+		expect(out.notices).toHaveLength(1);
+		expect(out.notices[0]!.detail).toBe(ANNOTATION_25);
 	});
 
 	it("matches an annotation against the attempt that decided the check, not a later cancellation", async () => {
@@ -543,11 +555,25 @@ describe("the extension relays only failures of the current head", () => {
 		expect(pi.bodies().some((b) => b.includes("was merged"))).toBe(true);
 	});
 
+	it("drops a queued one-shot failure when the pull request merges before the turn ends", async () => {
+		liveHead = headA();
+		const { pi } = await watch();
+		const call = spawnCalls.at(-1)!;
+		await pi.emit("turn_start");
+		onceEvents = [failing(["typecheck"])];
+		await pi.tool({ action: "check", url: "octo/demo#42" });
+		await settle();
+		call.onNotification({ type: "merged", pr_label: "octo/demo#42", message: "🔀 PR octo/demo#42 was merged. Monitoring stopped." });
+		await settle();
+		await pi.emit("turn_end");
+		expect(pi.bodies().filter((b) => b.includes("Failing CI"))).toEqual([]);
+	});
+
 	it("clears a check the manual check finds green", async () => {
 		liveHead = headA();
 		const { pi } = await watch();
 		await feedFailing(pi, "typecheck");
-		await pi.tool({ action: "check", url: "octo/demo#42" });
+		await settle();
 		let status = await pi.tool({ action: "status" });
 		expect(status.details.monitors[0].state.failingChecks).toEqual(["typecheck"]);
 
@@ -556,6 +582,7 @@ describe("the extension relays only failures of the current head", () => {
 		liveHead = headB();
 		onceEvents = [failing(["typecheck"])];
 		await pi.tool({ action: "check", url: "octo/demo#42" });
+		await settle();
 		status = await pi.tool({ action: "status" });
 		expect(status.details.monitors[0].state.failingChecks).toEqual([]);
 	});
@@ -620,7 +647,9 @@ describe("the extension relays only failures of the current head", () => {
 		const call = spawnCalls.at(-1)!;
 		call.onNotification(failing(["pr-body"]));
 		await settle();
-		expect(pi.bodies().some((b) => b.includes("superseded"))).toBe(false);
+		// The event carries nothing the allowlist admits, so no message of any
+		// wording may reach the session.
+		expect(pi.sent).toEqual([]);
 	});
 
 	it("keeps the single-watch notice byte for byte for one failing check on the current head", async () => {
