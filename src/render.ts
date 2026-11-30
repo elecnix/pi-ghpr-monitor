@@ -330,15 +330,18 @@ export function watchRefLabel(config: MonitorConfig): string {
 }
 
 /**
- * A watched resource as its short label inside a hyperlink to its full URL.
+ * A watched resource as its short label inside an OSC 8 hyperlink to its full
+ * URL. The status area is a terminal surface, so this is the only form it
+ * needs; notification text keeps its own markdown form through
+ * linkifyPRRefs.
  *
  * The link is built here rather than by linkifyPRRefs afterwards: that
  * function only knows a bare URL when it sees one, so it cannot shorten an
  * issue URL (which looks like no pattern it matches) and it cannot promise
  * that the display text of a monitor's ref stays short.
  */
-export function formatWatchRef(config: MonitorConfig, format: RefFormat = "osc8"): string {
-	return hyperlink(resourceUrl(config), watchRefLabel(config), format);
+export function formatWatchRef(config: MonitorConfig): string {
+	return hyperlink(resourceUrl(config), watchRefLabel(config));
 }
 
 /**

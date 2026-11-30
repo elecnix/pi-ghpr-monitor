@@ -129,11 +129,6 @@ describe("watchRefLabel / formatWatchRef", () => {
 		]);
 	});
 
-	it("renders markdown links for the Markdown path", () => {
-		expect(formatWatchRef(cfg({ resourceType: "issue", number: 3 }), "markdown")).toBe(
-			"[elecnix/pi-ghpr-monitor#3](https://github.com/elecnix/pi-ghpr-monitor/issues/3)",
-		);
-	});
 });
 
 describe("formatFooterStatus", () => {
