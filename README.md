@@ -71,6 +71,12 @@ ghpr-monitor(action="preferences", value='{"descriptionStaleness": "🔁 {commit
 
 Comments with a 👍 (thumbs up) reaction are automatically filtered out of notifications. This breaks infinite loops where the agent keeps responding to the same bot comment. The notification includes a hint so the agent knows it can add a 👍 reaction to dismiss a comment.
 
+### Status area
+
+The status area names every watched resource by its shortest unambiguous form, `owner/repo#number` for a pull request or an issue and `owner/repo run #id` for a workflow run, inside an OSC 8 hyperlink whose target is the full URL. The text is short and the terminal still opens the right page; a terminal without hyperlink support shows the same short text as plain text. The `📡` marker, the state emoji (`⚠️` conflict, `💬` unresolved threads, `💭` general comments, `❌` failing checks) and the order the monitors were started in are unchanged.
+
+Pi joins every extension status into one footer line and truncates it to the terminal width, which used to cut a URL mid-path once more than one thing was watched. One watch therefore stays in the footer status, as before, and two or more render in a widget just above the footer, which sees the current width and wraps whole refs. That block stops at three lines; past them the refs that did not fit are counted on the last line as a plain-text `+2 more`, which is not a link, and `/ghpr-monitor status` lists every watch in full. A client that does not render widget components, such as RPC mode, gets the refs joined in the footer status instead.
+
 ### Merged/Closed Detection
 
 When the PR is merged or closed, the extension sends a final notification and stops monitoring automatically.

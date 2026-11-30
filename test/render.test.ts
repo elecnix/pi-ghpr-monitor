@@ -71,9 +71,15 @@ describe("updateStateFromNotification", () => {
 	});
 });
 
+/** The old status pipeline: a bare URL, linkified afterwards by linkifyPRRefs. */
+const asBefore = (text: string): string => linkifyPRRefs(text, "github.com");
+
 describe("formatFooterStatus", () => {
-	it("shows the URL with no emojis when clean", () => {
-		expect(formatFooterStatus(cfg(), emptyMonitorState())).toBe("📡 https://github.com/octo/demo/pull/42");
+	it("shows a pull request as its short ref inside a hyperlink, with no emojis when clean", () => {
+		expect(formatFooterStatus(cfg(), emptyMonitorState())).toBe(
+			asBefore("📡 https://github.com/octo/demo/pull/42"),
+		);
+		expect(formatFooterStatus(cfg(), emptyMonitorState())).toContain("octo/demo#42\x1b]8;;\x1b\\");
 	});
 	it("shows emojis for each issue type", () => {
 		const s = emptyMonitorState();
@@ -81,20 +87,20 @@ describe("formatFooterStatus", () => {
 		s.unresolvedThreads = 2;
 		s.generalComments = 1;
 		s.failingChecks = ["CI"];
-		expect(formatFooterStatus(cfg(), s)).toBe("📡 https://github.com/octo/demo/pull/42 ⚠️💬💭❌");
+		expect(formatFooterStatus(cfg(), s)).toBe(asBefore("📡 https://github.com/octo/demo/pull/42 ⚠️💬💭❌"));
 	});
-	it("uses the run URL with a status emoji for run monitors (linkified later by linkifyPRRefs)", () => {
+	it("uses the run ref with a status emoji for run monitors", () => {
 		const s = emptyMonitorState();
 		s.runStatus = "in_progress";
 		expect(formatFooterStatus(cfg({ resourceType: "run", number: 0, runId: 9 }), s)).toBe(
-			"📡 https://github.com/octo/demo/actions/runs/9 🏃",
+			asBefore("📡 https://github.com/octo/demo/actions/runs/9 🏃"),
 		);
 	});
 	it("shows the queued emoji for queued runs", () => {
 		const s = emptyMonitorState();
 		s.runStatus = "queued";
 		expect(formatFooterStatus(cfg({ resourceType: "run", number: 0, runId: 9 }), s)).toBe(
-			"📡 https://github.com/octo/demo/actions/runs/9 ⏳",
+			asBefore("📡 https://github.com/octo/demo/actions/runs/9 ⏳"),
 		);
 	});
 	it("shows the conclusion emoji + word for completed runs", () => {
@@ -102,16 +108,16 @@ describe("formatFooterStatus", () => {
 		s.runStatus = "completed";
 		s.runConclusion = "success";
 		expect(formatFooterStatus(cfg({ resourceType: "run", number: 0, runId: 9 }), s)).toBe(
-			"📡 https://github.com/octo/demo/actions/runs/9 ✅ success",
+			asBefore("📡 https://github.com/octo/demo/actions/runs/9 ✅ success"),
 		);
 		s.runConclusion = "failure";
 		expect(formatFooterStatus(cfg({ resourceType: "run", number: 0, runId: 9 }), s)).toBe(
-			"📡 https://github.com/octo/demo/actions/runs/9 ❌ failure",
+			asBefore("📡 https://github.com/octo/demo/actions/runs/9 ❌ failure"),
 		);
 	});
-	it("uses the issue URL for issue monitors", () => {
+	it("shows an issue as its short ref, linked to the issue page", () => {
 		expect(formatFooterStatus(cfg({ resourceType: "issue" }), null)).toBe(
-			"📡 https://github.com/octo/demo/issues/42",
+			"📡 \x1b]8;;https://github.com/octo/demo/issues/42\x1b\\octo/demo#42\x1b]8;;\x1b\\",
 		);
 	});
 });

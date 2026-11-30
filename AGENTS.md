@@ -17,10 +17,10 @@ Polling, snapshotting, change-diffing, and notification templating live in `gh m
 
 ## Key Files
 
-- `src/index.ts` — Extension entry point: registers the `/ghpr-monitor` command and `ghpr-monitor` tool, spawns `gh monitor`, relays events, owns turn-batching/footer/pr-create-hook/auto-merge.
+- `src/index.ts` — Extension entry point: registers the `/ghpr-monitor` command and `ghpr-monitor` tool, spawns `gh monitor`, relays events, owns turn-batching/status-area/pr-create-hook/auto-merge. One watch renders in the footer status, several in a `belowEditor` widget that wraps them.
 - `src/gh-monitor-bridge.ts` — Spawns `gh monitor`, parses the NDJSON event stream, and delegates prefs (`gh monitor prefs get/set/reset/path`). Free of pi-tui deps so it's unit-testable. `GH_MONITOR_BIN` overrides the binary (for tests/sandboxes).
 - `src/keys.ts` — URL/shorthand parsing (`parsePRUrl`/`parseIssueUrl`/`parseRunUrl`/`parsePRShorthand`), monitor keys (`prKey`/`runKey`/`monitorKey`), and the `MonitorConfig` type.
-- `src/render.ts` — pi-tui rendering: `linkifyPRRefs` (OSC-8/markdown hyperlinks), `MonitorState` (per-monitor summary folded from the event stream), and footer/status display.
+- `src/render.ts` — pi-tui rendering: `linkifyPRRefs` (OSC-8/markdown hyperlinks), `formatWatchRef`/`watchRefLabel` (a watched resource as `owner/repo#number` inside its link), `layoutWatchRefs` (whole refs wrapped to a width, bounded with `+N more`), `MonitorState` (per-monitor summary folded from the event stream), and status display.
 - `src/session-monitors.ts`: restart support. It defines the `ghpr-monitor-session` custom entries (`watch` and `unwatch`) that `index.ts` appends with `pi.appendEntry`, `restorableMonitors` (folds a session branch into the monitors to restart on `session_start`), and `instanceName` (the per-session `gh monitor --instance` name whose saved snapshot keeps a restarted monitor from repeating old events).
 - `src/adapter-prefs.ts` — Pi-specific prefs (`disableMergeTool`, `prCreateNudge`, `ciGreenMerge`) stored at `~/.config/pi-ghpr-monitor/adapter.json`; templates/ignoredBots/retriggerComments are owned by `gh monitor prefs`.
 - `src/pr-create-hook.ts` — Detects `gh pr create` and builds the nudge message.

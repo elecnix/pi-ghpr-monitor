@@ -34,7 +34,7 @@ import type { ExtensionAPI, ExtensionUIContext, MessageRenderer } from "@marioze
 import { Type } from "@earendil-works/pi-ai";
 import type { Static } from "@sinclair/typebox";
 import * as path from "node:path";
-import { Text, Box } from "@mariozechner/pi-tui";
+import { Text, Box, visibleWidth, truncateToWidth } from "@mariozechner/pi-tui";
 
 import {
 	type MonitorConfig,
@@ -57,6 +57,8 @@ import {
 	updateStateFromNotification,
 	linkifyPRRefs,
 	formatFooterStatus,
+	layoutWatchRefs,
+	WATCH_REF_MAX_LINES,
 	formatMonitorStatusLine,
 } from "./render";
 import {
@@ -864,18 +866,50 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 		if (!uiCtx) return;
 		if (monitors.size === 0) {
 			uiCtx.setStatus("ghpr-monitor", undefined);
+			uiCtx.setWidget("ghpr-monitor", undefined);
 			return;
 		}
-		if (monitors.size === 1) {
-			const mon = monitors.values().next().value!;
-			uiCtx.setStatus("ghpr-monitor", linkifyPRRefs(formatFooterStatus(mon.config, mon.state), mon.config.host));
+
+		const refs = [...monitors.values()].map((mon) => formatFooterStatus(mon.config, mon.state));
+
+		// One watch stays in the footer status, where it has always been and
+		// where a terminal that supports OSC 8 makes it clickable.
+		if (refs.length === 1) {
+			uiCtx.setWidget("ghpr-monitor", undefined);
+			uiCtx.setStatus("ghpr-monitor", refs[0]!);
 			return;
 		}
-		const lines: string[] = [];
-		for (const mon of monitors.values()) {
-			lines.push(linkifyPRRefs(formatFooterStatus(mon.config, mon.state), mon.config.host));
-		}
-		uiCtx.setStatus("ghpr-monitor", lines.join("\n"));
+
+		// Pi joins every extension status into ONE footer line and truncates it
+		// to the terminal width, which cuts a URL mid-path. Several watches
+		// therefore go in a widget just above the footer, which renders at the
+		// current width and can wrap whole refs.
+		//
+		// The footer status is set first as the fallback for a UI that renders
+		// no widget, and the factory clears it whenever the UI builds the
+		// component, so nothing depends on how soon the UI calls the factory:
+		// the status ends up empty exactly when a widget renders the refs.
+		//
+		// RPC mode keeps the status, because its setWidget emits only for
+		// `undefined` or a string array and ignores a component factory, so the
+		// factory never runs there. pi documents that in docs/extensions.md
+		// ("Only string arrays are supported in RPC mode; component factories
+		// are ignored"), and the RPC case of test/watch-refs.test.ts pins it.
+		uiCtx.setStatus("ghpr-monitor", refs.join(" "));
+		uiCtx.setWidget(
+			"ghpr-monitor",
+			() => {
+				uiCtx!.setStatus("ghpr-monitor", undefined);
+				return {
+					render: (width: number) =>
+						layoutWatchRefs(refs, width, visibleWidth, WATCH_REF_MAX_LINES).map((line) =>
+							truncateToWidth(line, width),
+						),
+					invalidate: () => {},
+				};
+			},
+			{ placement: "belowEditor" },
+		);
 	}
 
 	/** Build the {token} vars for pi-specific pref templates (ciGreenMerge, …). */
