@@ -884,11 +884,18 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 		// to the terminal width, which cuts a URL mid-path. Several watches
 		// therefore go in a widget just above the footer, which renders at the
 		// current width and can wrap whole refs.
-		let factoryRan = false;
+		//
+		// The footer status is set first as the fallback for a UI that renders
+		// no widget (an RPC client is sent widget lines, and a client that
+		// ignores the widget would otherwise show nothing at all). The factory
+		// clears it whenever the UI actually builds the component, so this does
+		// not depend on how soon the UI calls the factory: whichever happens, the
+		// status ends up empty exactly when a widget is rendering the refs.
+		uiCtx.setStatus("ghpr-monitor", refs.join(" "));
 		uiCtx.setWidget(
 			"ghpr-monitor",
 			() => {
-				factoryRan = true;
+				uiCtx!.setStatus("ghpr-monitor", undefined);
 				return {
 					render: (width: number) =>
 						layoutWatchRefs(refs, width, visibleWidth, WATCH_REF_MAX_LINES).map((line) =>
@@ -899,11 +906,6 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 			},
 			{ placement: "belowEditor" },
 		);
-		// An RPC client is sent widget lines, not a component factory, and a
-		// client that ignores the widget would otherwise show nothing at all.
-		// This is a footer line, so it still truncates: the widget is what a TUI
-		// gets, and the joined refs are the fallback for everyone else.
-		uiCtx.setStatus("ghpr-monitor", factoryRan ? undefined : refs.join(" "));
 	}
 
 	/** Build the {token} vars for pi-specific pref templates (ciGreenMerge, …). */

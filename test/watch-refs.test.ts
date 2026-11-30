@@ -63,6 +63,25 @@ function visible(s: string): string {
 	return s.replace(/\x1b\]8;[^\x1b\x07]*(?:\x1b\\|\x07)/g, "").replace(/\x1b\[[0-9;]*m/g, "");
 }
 
+/** How many hyperlinks the line opens, however they end. */
+function opens(line: string): number {
+	return (line.match(/\x1b\]8;;[^\x1b]+\x1b\\/g) || []).length;
+}
+
+/** How many hyperlinks the line closes. */
+function closes(line: string): number {
+	return (line.match(/\x1b\]8;;\x1b\\/g) || []).length;
+}
+
+/**
+ * balancedLinks is true when every hyperlink a line opens is also closed. A
+ * line that split a ref would leave one open past its end, which leaks the
+ * link into whatever a terminal renders next.
+ */
+function balancedLinks(line: string): boolean {
+	return opens(line) === closes(line) && !line.replace(/\x1b\]8;;[^\x1b]*\x1b\\/g, "").includes("\x1b]8;;");
+}
+
 /** Every OSC 8 span on a line, as [target, display] pairs. */
 function links(line: string): Array<[string, string]> {
 	const out: Array<[string, string]> = [];
@@ -138,6 +157,19 @@ describe("formatFooterStatus", () => {
 	});
 });
 
+describe("balancedLinks", () => {
+	it("accepts a well-formed link and rejects one left open", () => {
+		const good = formatWatchRef(cfg());
+		expect(balancedLinks(good)).toBe(true);
+		// Cutting a ref inside its span leaves the open sequence with no close,
+		// which is what a split ref would do.
+		const cut = good.slice(0, good.indexOf(CLOSE));
+		expect(balancedLinks(cut)).toBe(false);
+		// A line that opens a second link and never closes it is unbalanced too.
+		expect(balancedLinks(good + OPEN("https://github.com/octo/demo/pull/43") + "octo/demo#43")).toBe(false);
+	});
+});
+
 describe("layoutWatchRefs", () => {
 	const items = (n: number) =>
 		Array.from({ length: n }, (_, i) => formatFooterStatus(cfg({ repo: `repo-${i}`, number: 100 + i }), null));
@@ -154,8 +186,7 @@ describe("layoutWatchRefs", () => {
 		expect(lines.length).toBeLessThanOrEqual(3);
 		for (const line of lines) {
 			expect(visibleWidth(line)).toBeLessThanOrEqual(60);
-			// A line that split a ref would leave an OSC 8 open without its close.
-			expect((line.match(/\x1b\]8;;\x1b\\/g) || []).length).toBe(links(line).length);
+			expect(balancedLinks(line)).toBe(true);
 		}
 		const shown = lines.flatMap(links).map(([, display]) => display);
 		expect(shown).toEqual(refs.map((r) => links(r)[0]![1]));
@@ -291,7 +322,7 @@ describe("status area", () => {
 		for (const line of lines) {
 			expect(visibleWidth(line)).toBeLessThanOrEqual(12);
 			// A cut ref must not leave a hyperlink open past the end of its line.
-			expect((line.match(/\x1b\]8;;\x1b\\/g) || []).length).toBe(links(line).length);
+			expect(balancedLinks(line)).toBe(true);
 		}
 	});
 
