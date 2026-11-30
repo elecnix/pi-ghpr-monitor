@@ -365,7 +365,9 @@ export function layoutWatchRefs(
 	measure: (s: string) => number,
 	maxLines: number = WATCH_REF_MAX_LINES,
 ): string[] {
-	if (items.length === 0) return [];
+	// A line bound of zero or less asks for no lines, which is an empty layout,
+	// not the one-line overflow that indexing kept[maxLines - 1] would reach.
+	if (items.length === 0 || maxLines <= 0) return [];
 
 	const groups: string[][] = [];
 	let current: string[] = [];

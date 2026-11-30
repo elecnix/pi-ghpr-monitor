@@ -63,23 +63,31 @@ function visible(s: string): string {
 	return s.replace(/\x1b\]8;[^\x1b\x07]*(?:\x1b\\|\x07)/g, "").replace(/\x1b\[[0-9;]*m/g, "");
 }
 
-/** How many hyperlinks the line opens, however they end. */
-function opens(line: string): number {
-	return (line.match(/\x1b\]8;;[^\x1b]+\x1b\\/g) || []).length;
-}
-
-/** How many hyperlinks the line closes. */
-function closes(line: string): number {
-	return (line.match(/\x1b\]8;;\x1b\\/g) || []).length;
-}
-
 /**
- * balancedLinks is true when every hyperlink a line opens is also closed. A
- * line that split a ref would leave one open past its end, which leaks the
- * link into whatever a terminal renders next.
+ * balancedLinks is true when every hyperlink a line opens is closed before a
+ * second one opens, and nothing is left open at the end. Counting open and
+ * close sequences is not enough: a stray close followed by an opener with no
+ * close has one of each and would read as balanced, and a line that split a
+ * ref would leak its link into whatever the terminal renders next.
  */
 function balancedLinks(line: string): boolean {
-	return opens(line) === closes(line) && !line.replace(/\x1b\]8;;[^\x1b]*\x1b\\/g, "").includes("\x1b]8;;");
+	let open: string | null = null;
+	const sequence = /\x1b\]8;;([^\x1b]*)\x1b\\/g;
+	for (const match of line.matchAll(sequence)) {
+		const url = match[1]!;
+		if (url === "") {
+			// A close with no link open closes nothing.
+			if (open === null) return false;
+			open = null;
+		} else {
+			// A link opened while another is still open is never closed.
+			if (open !== null) return false;
+			open = url;
+		}
+	}
+	if (open !== null) return false;
+	// An introducer with no terminator is not a sequence a terminal can close.
+	return !line.replace(/\x1b\]8;;[^\x1b]*\x1b\\/g, "").includes("\x1b]8;;");
 }
 
 /** Every OSC 8 span on a line, as [target, display] pairs. */
@@ -167,6 +175,11 @@ describe("balancedLinks", () => {
 		expect(balancedLinks(cut)).toBe(false);
 		// A line that opens a second link and never closes it is unbalanced too.
 		expect(balancedLinks(good + OPEN("https://github.com/octo/demo/pull/43") + "octo/demo#43")).toBe(false);
+		// One close and one open is not balanced: the stray close comes first,
+		// so counting them would call this line closed.
+		expect(balancedLinks(CLOSE + OPEN("https://github.com/octo/demo/pull/43") + "octo/demo#43")).toBe(false);
+		// An introducer without its terminator is not a link a terminal closes.
+		expect(balancedLinks("\x1b]8;;https://github.com/octo/demo/pull/43")).toBe(false);
 	});
 });
 
@@ -203,6 +216,12 @@ describe("layoutWatchRefs", () => {
 		const shown = lines.flatMap(links).length;
 		expect(shown + Number(m![1])).toBe(12);
 		for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(60);
+	});
+
+	it("returns no lines for a line bound of zero or less", () => {
+		const refs = items(3);
+		expect(layoutWatchRefs(refs, 60, visibleWidth, 0)).toEqual([]);
+		expect(layoutWatchRefs(refs, 60, visibleWidth, -1)).toEqual([]);
 	});
 
 	it("gives a ref wider than the line a line of its own", () => {
