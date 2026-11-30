@@ -14,11 +14,19 @@
  * status` display without re-fetching.
  */
 
-import type { MonitorConfig } from "./keys";
+import { resourceUrl, type MonitorConfig } from "./keys";
 
 // ---------------------------------------------------------------------------
 // Hyperlink rendering (ported from analyzer.ts)
 // ---------------------------------------------------------------------------
+
+/** How a hyperlink is expressed: raw OSC 8 for terminal Text, markdown for the Markdown renderer. */
+export type RefFormat = "osc8" | "markdown";
+
+/** One hyperlink, in the form the target renderer understands. */
+export function hyperlink(url: string, display: string, format: RefFormat = "osc8"): string {
+	return format === "markdown" ? `[${display}](${url})` : `\x1b]8;;${url}\x1b\\${display}\x1b]8;;\x1b\\`;
+}
 
 /**
  * Wrap PR refs, commit URLs, and full PR URLs in hyperlinks.
@@ -34,13 +42,10 @@ import type { MonitorConfig } from "./keys";
 export function linkifyPRRefs(
 	text: string,
 	defaultHost: string = "github.com",
-	format: "osc8" | "markdown" = "osc8",
+	format: RefFormat = "osc8",
 	refKind: "pr" | "issue" = "pr",
 ): string {
-	const link = (url: string, display: string): string =>
-		format === "markdown"
-			? `[${display}](${url})`
-			: `\x1b]8;;${url}\x1b\\${display}\x1b]8;;\x1b\\`;
+	const link = (url: string, display: string): string => hyperlink(url, display, format);
 
 	const protectedSpans: string[] = [];
 	const oscPattern = /\x1b\]8;;[^\x1b]*\x1b\\[^\x1b]*\x1b\]8;;\x1b\\/g;
@@ -313,35 +318,106 @@ export interface MonitorConnection {
 }
 
 /**
- * Format a footer status line for the TUI status bar.
- * Shows the resource URL with emoji indicators for each issue type.
+ * The shortest unambiguous label for a watched resource: `owner/repo#number`
+ * for a pull request or an issue, `owner/repo run #id` for a workflow run.
+ *
+ * It is the same label linkifyPRRefs gives these resources inside a
+ * notification, so the status area and the messages agree.
+ */
+export function watchRefLabel(config: MonitorConfig): string {
+	if (config.resourceType === "run") return `${config.owner}/${config.repo} run #${config.runId}`;
+	return `${config.owner}/${config.repo}#${config.number}`;
+}
+
+/**
+ * A watched resource as its short label inside a hyperlink to its full URL.
+ *
+ * The link is built here rather than by linkifyPRRefs afterwards: that
+ * function only knows a bare URL when it sees one, so it cannot shorten an
+ * issue URL (which looks like no pattern it matches) and it cannot promise
+ * that the display text of a monitor's ref stays short.
+ */
+export function formatWatchRef(config: MonitorConfig, format: RefFormat = "osc8"): string {
+	return hyperlink(resourceUrl(config), watchRefLabel(config), format);
+}
+
+/**
+ * How many lines the wrapped watch refs may take before the rest are counted
+ * in a plain-text `+N more`. The widget sits above the footer, so it competes
+ * with the transcript for the screen; three lines fits a dozen watches in a
+ * 100-column terminal.
+ */
+export const WATCH_REF_MAX_LINES = 3;
+
+/**
+ * Lay whole refs out in lines no wider than `width`, in the order given, and
+ * stop at `maxLines`. Past that bound the refs that did not fit are replaced
+ * by a plain-text `+N more` on the last line, which is not a link: a reader
+ * who needs one of the hidden refs reads them in `/ghpr-monitor status`.
+ *
+ * `measure` is the visible width of a string, which the caller passes as
+ * pi-tui's visibleWidth: the OSC 8 escapes must not count against the line,
+ * and a plain `s.length` would count them.
+ */
+export function layoutWatchRefs(
+	items: string[],
+	width: number,
+	measure: (s: string) => number,
+	maxLines: number = WATCH_REF_MAX_LINES,
+): string[] {
+	if (items.length === 0) return [];
+
+	const groups: string[][] = [];
+	let current: string[] = [];
+	for (const item of items) {
+		if (current.length === 0) {
+			current = [item];
+			continue;
+		}
+		if (measure([...current, item].join(" ")) <= width) current.push(item);
+		else {
+			groups.push(current);
+			current = [item];
+		}
+	}
+	groups.push(current);
+
+	if (groups.length <= maxLines) return groups.map((g) => g.join(" "));
+
+	const kept = groups.slice(0, maxLines).map((g) => [...g]);
+	const last = kept[maxLines - 1]!;
+	let hidden = items.length - kept.reduce((n, g) => n + g.length, 0);
+	const marker = (): string => `+${hidden} more`;
+	while (last.length > 0 && measure(`${last.join(" ")} ${marker()}`) > width) {
+		last.pop();
+		hidden += 1;
+	}
+	const out = kept.map((g) => g.join(" "));
+	out[maxLines - 1] = last.length > 0 ? `${last.join(" ")} ${marker()}` : marker();
+	return out;
+}
+
+/**
+ * Format a footer status line for the TUI status bar: the watched resource as
+ * a short hyperlink, with emoji indicators for each issue type.
  */
 export function formatFooterStatus(config: MonitorConfig, state: MonitorState | null): string {
-	const url =
-		config.resourceType === "run"
-			? `https://${config.host}/${config.owner}/${config.repo}/actions/runs/${config.runId}`
-			: config.resourceType === "issue"
-				? `https://${config.host}/${config.owner}/${config.repo}/issues/${config.number}`
-				: `https://${config.host}/${config.owner}/${config.repo}/pull/${config.number}`;
+	const ref = formatWatchRef(config);
 
 	if (config.resourceType === "run") {
-		// Return the bare Actions run URL and let linkifyPRRefs build the
-		// hyperlink — the same layering as PR/issue footers, so the OSC-8 vs
-		// markdown rendering decision lives in one place.
-		const runUrl = `https://${config.host}/${config.owner}/${config.repo}/actions/runs/${config.runId}`;
-		if (!state || !state.runStatus) return `📡 ${runUrl}`;
+		if (!state || !state.runStatus) return `📡 ${ref}`;
 		const emoji = runStatusEmoji(state.runStatus, state.runConclusion);
 		const conclusion = state.runConclusion ? ` ${state.runConclusion}` : "";
-		return `📡 ${runUrl} ${emoji}${conclusion}`;
+		return `📡 ${ref} ${emoji}${conclusion}`;
 	}
 
-	if (!state) return `📡 ${url}`;
+	if (!state) return `📡 ${ref}`;
 	const emojis: string[] = [];
 	if (state.hasConflict) emojis.push("⚠️");
 	if (state.unresolvedThreads > 0) emojis.push("💬");
 	if (state.generalComments > 0) emojis.push("💭");
 	if (state.failingChecks.length > 0) emojis.push("❌");
-	return emojis.length > 0 ? `📡 ${url} ${emojis.join("")}` : `📡 ${url}`;
+	return emojis.length > 0 ? `📡 ${ref} ${emojis.join("")}` : `📡 ${ref}`;
 }
 
 /**

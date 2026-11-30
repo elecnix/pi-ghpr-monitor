@@ -94,14 +94,19 @@ describe("OSC 8 rendering through real pi-tui components (no triplication)", () 
 describe("Actions run URL linkification (footer path)", () => {
 	const RUN_RAW = `📡 https://github.com/octo/demo/actions/runs/99 🏃`;
 
-	it("formatFooterStatus returns a bare URL (no OSC-8 escape sequences)", () => {
+	it("formatFooterStatus links the short run ref, with no bare URL left", () => {
 		const config: MonitorConfig = {
 			resourceType: "run", host: "github.com", owner: "octo", repo: "demo",
 			number: 0, runId: 99, mode: "all", intervalSec: 60, wakeOn: [], autoMerge: false,
 		};
 		const footer = formatFooterStatus(config, { ...emptyMonitorState(), runStatus: "in_progress" });
-		expect(footer).not.toContain("\x1b");
-		expect(footer).toBe("📡 https://github.com/octo/demo/actions/runs/99 🏃");
+		// The URL is the hyperlink target only; the visible text is the short ref.
+		const visible = footer.replace(/\x1b\]8;[^\x1b]*\x1b\\/g, "");
+		expect(visible).toBe("📡 octo/demo run #99 🏃");
+		expect(footer).toContain("\x1b]8;;https://github.com/octo/demo/actions/runs/99\x1b\\octo/demo run #99\x1b]8;;\x1b\\");
+		const counts = renderCounts(new Text(footer, 0, 0).render(120));
+		expect(counts.runUrl).toBe(1);
+		expect(counts.runRef).toBe(1);
 	});
 
 	it("osc8 format wraps the run URL in a single OSC 8 hyperlink", () => {

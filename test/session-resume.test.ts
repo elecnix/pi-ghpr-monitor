@@ -21,7 +21,9 @@ import type { Notification } from "../src/render";
 vi.mock("@mariozechner/pi-tui", () => {
 	class Text { constructor(public text: string) {} }
 	class Box { children: unknown[] = []; addChild(c: unknown) { this.children.push(c); } }
-	return { Text, Box };
+	const visibleWidth = (s: string) => s.replace(/\x1b\][^\x1b\x07]*(?:\x1b\\|\x07)/g, "").length;
+	const truncateToWidth = (s: string, w: number) => (visibleWidth(s) <= w ? s : s.slice(0, w));
+	return { Text, Box, visibleWidth, truncateToWidth };
 });
 
 interface SpawnCall {
@@ -117,6 +119,7 @@ class FakePi {
 			ui: {
 				notify: (msg: string) => this.notices.push(msg),
 				setStatus: (_k: string, v: string | undefined) => { this.status = v; },
+				setWidget: (_k: string, _v: unknown) => {},
 			},
 			hasUI: true,
 		};
