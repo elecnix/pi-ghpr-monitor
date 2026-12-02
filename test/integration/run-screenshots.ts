@@ -268,7 +268,7 @@ async function main() {
 	const projectDir = path.resolve(path.join(__dirname, "..", ".."));
 	console.log("Building extension bundle...");
 	execSync(
-		`cd ${projectDir} && npx esbuild src/index.ts --bundle --platform=node --target=node22 --outfile=dist/index.js --external:@mariozechner/pi-ai --external:@mariozechner/pi-tui --external:@mariozechner/pi-agent-core --external:@sinclair/typebox`,
+		`cd ${projectDir} && npx esbuild src/index.ts --bundle --platform=node --target=node22 --outfile=dist/index.js --external:@earendil-works/pi-ai --external:@earendil-works/pi-tui --external:@earendil-works/pi-agent-core --external:@sinclair/typebox`,
 		{ encoding: "utf-8", shell: "/bin/bash" },
 	);
 
