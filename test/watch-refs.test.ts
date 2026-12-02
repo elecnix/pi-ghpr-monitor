@@ -25,7 +25,7 @@ import {
 	WATCH_REF_MAX_LINES,
 } from "../src/render";
 
-vi.mock("@mariozechner/pi-tui", async () => {
+vi.mock("@earendil-works/pi-tui", async () => {
 	const actual = await import("@earendil-works/pi-tui");
 	return { ...actual };
 });

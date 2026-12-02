@@ -30,11 +30,11 @@
  * (session-monitors.ts) and re-armed on session_start.
  */
 
-import type { ExtensionAPI, ExtensionUIContext, MessageRenderer } from "@mariozechner/pi-coding-agent";
+import type { AgentToolResult, ExtensionAPI, ExtensionUIContext, MessageRenderer } from "@earendil-works/pi-coding-agent";
 import { Type } from "@earendil-works/pi-ai";
 import type { Static } from "@sinclair/typebox";
 import * as path from "node:path";
-import { Text, Box, visibleWidth, truncateToWidth } from "@mariozechner/pi-tui";
+import { Text, Box, visibleWidth, truncateToWidth } from "@earendil-works/pi-tui";
 
 import {
 	type MonitorConfig,
@@ -132,6 +132,14 @@ export interface ActiveMonitor {
 	 *  statuses on the merged head SHA (gh monitor has auto-stopped). */
 	deployTracking: DeployTrackingState | null;
 	/**
+	 * True for a monitor re-armed from the session branch (`session_start` or
+	 * `/ghpr-monitor on`), whose resume notice already announced it, so its
+	 * first poll must not announce it a second time. A monitor started by the
+	 * tool or the command keeps this false: its `first-poll` message is the
+	 * one start notification.
+	 */
+	suppressFirstPoll: boolean;
+	/**
 	 * API surface of the current `degraded` episode ("graphql", "rest", …),
 	 * or null when the last poll succeeded. Used to surface a degraded event
 	 * only once per episode — the CLI re-emits it on every failed poll.
@@ -171,7 +179,7 @@ interface DeployTrackingState {
 	stopped: boolean;
 }
 
-function createActiveMonitor(config: MonitorConfig): ActiveMonitor {
+function createActiveMonitor(config: MonitorConfig, opts: { restore?: boolean } = {}): ActiveMonitor {
 	return {
 		config,
 		handle: null,
@@ -181,6 +189,7 @@ function createActiveMonitor(config: MonitorConfig): ActiveMonitor {
 		autoMergeNotified: false,
 		exited: false,
 		deployTracking: null,
+		suppressFirstPoll: opts.restore === true,
 		lastDegradedSurface: null,
 		failureLogsOid: null,
 		failureLogs: [],
@@ -473,7 +482,7 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 			return { key, message: `Already monitoring ${resourceUrl(config)}. Stop it via action='stop' or /ghpr-monitor off ${key}.`, alreadyMonitoring: true };
 		}
 
-		const mon = createActiveMonitor(config);
+		const mon = createActiveMonitor(config, opts);
 		monitors.set(key, mon);
 		updateFooter();
 
@@ -484,7 +493,12 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 			onExit: (code, stderr) => handleExit(key, mon, code, stderr),
 		}, { instance: monitorInstance(key) });
 
-		return { key, message: `Started monitoring ${resourceUrl(config)} (interval: ${config.intervalSec}s)` };
+		// A monitor a caller just started is confirmed once, by its first-poll
+		// message. `restore` marks the other case: a monitor re-armed from the
+		// session branch, whose resume notice already announced it, so it must
+		// not announce itself again. The flag is set by `createActiveMonitor`,
+		// and only `resumeMonitors` — never a tool or command start — passes it.
+		return { key, message: `Monitoring ${key}.` };
 	}
 
 	/**
@@ -574,14 +588,18 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 		const detailed = n.detail ? `${n.message}\n\n${n.detail}` : n.message;
 		const wake = shouldWake(mon, n.type);
 
-		// first-poll is informational: TUI-only, no agent turn.
+		// first-poll is informational: TUI-only, no agent turn. It is also the
+		// one start notification for a monitor a tool or command just started;
+		// only a monitor the resume notice already announced is skipped here.
 		if (n.type === "first-poll") {
-			pi.sendMessage({
-				customType: "ghpr-monitor",
-				content: linkifyPRRefs(detailed, host, "markdown", refKind),
-				display: true,
-				details: { concise: linkifyPRRefs(concise, host, "osc8", refKind) },
-			});
+			if (!mon.suppressFirstPoll) {
+				pi.sendMessage({
+					customType: "ghpr-monitor",
+					content: linkifyPRRefs(detailed, host, "markdown", refKind),
+					display: true,
+					details: { concise: linkifyPRRefs(concise, host, "osc8", refKind) },
+				});
+			}
 			return;
 		}
 
@@ -1453,7 +1471,7 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 		],
 		parameters: GhprMonitorParams,
 
-		async execute(_toolCallId, params: Static<typeof GhprMonitorParams>, _signal, _onUpdate, _ctx) {
+		async execute(_toolCallId, params: Static<typeof GhprMonitorParams>, _signal, _onUpdate, _ctx): Promise<AgentToolResult<unknown>> {
 			uiCtx = _ctx.ui;
 
 			function resolvePR(): { owner: string; repo: string; number: number; host: string; resourceType: ResourceType } | { error: string } {
@@ -1585,7 +1603,7 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 	// pi-specific keys in adapter-prefs.
 	// -----------------------------------------------------------------------
 
-	async function handlePreferencesAction(value: string | undefined) {
+	async function handlePreferencesAction(value: string | undefined): Promise<AgentToolResult<unknown>> {
 		const ghKeys = ["templates", "ignoredBots", "retriggerComments"];
 		const piKeys = ["disableMergeTool", "prCreateNudge", "issueCreateNudge", "ciGreenMerge"];
 

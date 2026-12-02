@@ -39,7 +39,7 @@ Each child runs with `--instance pi-ghpr-<session id>-<key>`. `gh monitor` saves
 npm install
 npm test          # vitest unit + structural tests
 npx esbuild src/index.ts --bundle --platform=node --target=node22 --outfile=dist/index.js \
-  --external:@mariozechner/pi-ai --external:@mariozechner/pi-tui --external:@mariozechner/pi-agent-core --external:@sinclair/typebox
+  --external:@earendil-works/pi-ai --external:@earendil-works/pi-tui --external:@earendil-works/pi-agent-core --external:@sinclair/typebox
 pi -e ./src/index.ts  # test locally (requires the gh-monitor gh extension installed)
 ```
 

@@ -19,7 +19,7 @@ import type { AnnotationReading, HeadReading } from "../src/check-gate";
 
 // --- fakes -----------------------------------------------------------------
 
-vi.mock("@mariozechner/pi-tui", () => {
+vi.mock("@earendil-works/pi-tui", () => {
 	class Text { constructor(public text: string) {} }
 	class Box { children: unknown[] = []; addChild(c: unknown) { this.children.push(c); } }
 	const visibleWidth = (s: string) => s.replace(/\x1b\][^\x1b\x07]*(?:\x1b\\|\x07)/g, "").length;

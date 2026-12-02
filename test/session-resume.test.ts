@@ -18,7 +18,7 @@ import type { Notification } from "../src/render";
 
 // --- fakes -----------------------------------------------------------------
 
-vi.mock("@mariozechner/pi-tui", () => {
+vi.mock("@earendil-works/pi-tui", () => {
 	class Text { constructor(public text: string) {} }
 	class Box { children: unknown[] = []; addChild(c: unknown) { this.children.push(c); } }
 	const visibleWidth = (s: string) => s.replace(/\x1b\][^\x1b\x07]*(?:\x1b\\|\x07)/g, "").length;
@@ -360,16 +360,17 @@ describe("monitor persistence across a Pi restart", () => {
 		expect(second.sent[0]!.options?.triggerTurn).toBeFalsy();
 	});
 
-	it("does not wake the agent on a re-armed monitor's first poll", async () => {
+	it("does not repeat or wake on a re-armed monitor's first poll", async () => {
 		const session = new FakeSession();
 		await firstRun(session, { url: "octo/demo#42", wakeOn: ["*"] });
 		const second = new FakePi(session);
 		await second.emit("session_start", { reason: "resume" });
-		const before = second.sent.length;
+		// The resume notice is the one announcement.
+		expect(second.sent).toHaveLength(1);
 		spawnCalls[1]!.onNotification(note("first-poll"));
-		const after = second.sent.slice(before);
-		expect(after).toHaveLength(1);
-		expect(after[0]!.options?.triggerTurn).toBeFalsy();
+		// A first poll the resume notice already covered adds nothing.
+		expect(second.sent).toHaveLength(1);
+		expect(second.sent[0]!.options?.triggerTurn).toBeFalsy();
 	});
 
 	it("delivers a merge that happened while Pi was down, then forgets the monitor", async () => {
@@ -387,6 +388,53 @@ describe("monitor persistence across a Pi restart", () => {
 		const third = new FakePi(session);
 		await third.emit("session_start", { reason: "resume" });
 		expect(spawnCalls).toHaveLength(2);
+	});
+});
+
+describe("one notification per start", () => {
+	const FIRST_POLL_MESSAGE = "📡 Monitoring octo/demo#42 (polling every 60s)";
+
+	it("a tool start makes the first-poll message the only confirmation", async () => {
+		const session = new FakeSession();
+		const pi = new FakePi(session);
+		await pi.emit("session_start", { reason: "startup" });
+
+		const result = await pi.startTool({ url: "octo/demo#42" });
+
+		// The tool's reply is a bare acknowledgement naming the monitor key; it
+		// must not repeat the start notice the first poll is about to deliver.
+		expect(result.content[0].text).toBe("Monitoring octo/demo#42.");
+		expect(pi.sent).toHaveLength(0);
+
+		spawnCalls[0]!.onNotification(note("first-poll", {
+			message: FIRST_POLL_MESSAGE,
+			unresolved_threads: 2,
+			general_comments: 1,
+		}));
+
+		// Exactly one message, and it is the first poll's own content.
+		expect(pi.sent).toHaveLength(1);
+		expect(pi.sent[0]!.message.content).toContain("octo/demo#42");
+		expect(pi.sent[0]!.message.content).toContain("polling every 60s");
+		expect(pi.sent[0]!.message.details?.concise).toContain("octo/demo#42");
+		// first-poll is the initial snapshot, never a change: no turn.
+		expect(pi.sent[0]!.options?.triggerTurn).toBeFalsy();
+	});
+
+	it("a resumed monitor announces once and does not repeat its first poll", async () => {
+		const session = new FakeSession();
+		await firstRun(session);
+
+		const second = new FakePi(session);
+		await second.emit("session_start", { reason: "resume" });
+		expect(second.sent).toHaveLength(1);
+		expect(second.sent[0]!.message.content).toContain("Resumed monitoring");
+
+		// The resume has no tool reply to lean on, so its notice is the one
+		// announcement; a first poll that follows must not announce it again.
+		spawnCalls[1]!.onNotification(note("first-poll", { message: FIRST_POLL_MESSAGE }));
+		expect(second.sent).toHaveLength(1);
+		expect(second.sent[0]!.options?.triggerTurn).toBeFalsy();
 	});
 });
 
