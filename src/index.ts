@@ -1181,9 +1181,10 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 								wake: true,
 								refKind,
 								stale: () => mon !== undefined && (mon.exited || mon.gate?.ended === true),
+								evidence: notificationEvidence(notice),
 							});
 						} else {
-							sendPRNotification(concise, detailed, { host: config.host, refKind, wake: true });
+							sendPRNotification(concise, detailed, { host: config.host, refKind, wake: true, evidence: notificationEvidence(notice) });
 						}
 					}
 					continue;
@@ -1195,10 +1196,10 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 				const detailed = n.detail ? `${n.message}\n\n${n.detail}` : n.message;
 				const refKind = config.resourceType === "issue" ? "issue" : "pr";
 				if (agentTurnActive) {
-					queuedUpdates.push({ concise, detailed, host: config.host, monitorKey: key, wake: true, refKind });
+					queuedUpdates.push({ concise, detailed, host: config.host, monitorKey: key, wake: true, refKind, evidence: notificationEvidence(n) });
 				} else {
 					// User-initiated check: always wake the agent with the result.
-					sendPRNotification(concise, detailed, { host: config.host, refKind, wake: true });
+					sendPRNotification(concise, detailed, { host: config.host, refKind, wake: true, evidence: notificationEvidence(n) });
 				}
 			}
 			if (mon) mon.lastNudgeTime = Date.now();

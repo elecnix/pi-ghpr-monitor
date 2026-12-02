@@ -751,4 +751,25 @@ describe("a delivered notice carries the evidence its verdict was judged on", ()
 			read_at: "2026-12-02T19:24:24Z",
 		});
 	});
+
+	it("keeps the evidence on a check-triggered notice", async () => {
+		liveHead = headB();
+		const { pi } = await watch();
+		onceEvents = [{
+			type: "ci-all-green",
+			pr_label: "octo/demo#42",
+			message: "✅ CI green on octo/demo#42 at 4b89708: 1 checks passed (typecheck), none failing or pending",
+			head_sha: SHA_B,
+			passed_checks: ["typecheck"],
+			timestamp: "2026-12-02T19:24:24Z",
+		}];
+		await pi.tool({ action: "check", url: "octo/demo#42" });
+		await settle();
+		const sent = pi.sent.find((s) => String(s.message.content).includes("CI green"));
+		expect(sent?.message.details?.evidence).toMatchObject({
+			type: "ci-all-green",
+			head_sha: SHA_B,
+			passed_checks: ["typecheck"],
+		});
+	});
 });

@@ -144,7 +144,7 @@ describe("delivery paths", () => {
 		// above the delivery makes it longer, which says nothing about the code.
 		const end = src.indexOf("\n\t}", src.indexOf("Check failed for", start));
 		const block = src.slice(start, end);
-		expect(block).toContain("sendPRNotification(concise, detailed, { host: config.host, refKind, wake: true });");
+		expect(block).toContain("sendPRNotification(concise, detailed, { host: config.host, refKind, wake: true, evidence: notificationEvidence(n) });");
 	});
 
 	it("first-poll remains TUI-only (no agent turn)", () => {
