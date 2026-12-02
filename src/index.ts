@@ -61,6 +61,8 @@ import {
 	layoutWatchRefs,
 	WATCH_REF_MAX_LINES,
 	formatMonitorStatusLine,
+	type NotificationEvidence,
+	notificationEvidence,
 } from "./render";
 import {
 	type MonitorHandle,
@@ -224,7 +226,7 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 	const nudgedPRKeys: Set<string> = new Set();
 	const nudgedIssueKeys: Set<string> = new Set();
 	let agentTurnActive = false;
-	let queuedUpdates: Array<{ concise: string; detailed: string; host: string; monitorKey: string; wake: boolean; refKind: "pr" | "issue"; stale?: () => boolean }> = [];
+	let queuedUpdates: Array<{ concise: string; detailed: string; host: string; monitorKey: string; wake: boolean; refKind: "pr" | "issue"; stale?: () => boolean; evidence?: NotificationEvidence }> = [];
 	let queuedPrCreateNudges: Array<{ message: string; host: string }> = [];
 	let queuedIssueCreateNudges: Array<{ message: string; host: string }> = [];
 	let uiCtx: ExtensionUIContext | undefined;
@@ -289,7 +291,7 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 	 * While the agent is mid-turn, callers queue and flush at turn_end (see
 	 * deliver()). See render.ts/linkifyPRRefs for the format split.
 	 */
-	function sendPRNotification(concise: string, detailed: string, options?: { deliverAs?: "steer"; host?: string; refKind?: "pr" | "issue"; displayOnly?: boolean; wake?: boolean }) {
+	function sendPRNotification(concise: string, detailed: string, options?: { deliverAs?: "steer"; host?: string; refKind?: "pr" | "issue"; displayOnly?: boolean; wake?: boolean; evidence?: NotificationEvidence }) {
 		const delivery = options?.deliverAs;
 		const linkifyHost = options?.host ?? "github.com";
 		const refKind = options?.refKind ?? "pr";
@@ -308,7 +310,10 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 			customType: "ghpr-monitor",
 			content: markdownDetailed,
 			display: !delivery || options?.displayOnly ? true : false,
-			details: { concise: linkifiedConcise },
+			// The rendered text alone cannot be checked against anything; the
+			// evidence names the head and the checks the verdict rested on
+			// (pi-ghpr-monitor#147).
+			details: { concise: linkifiedConcise, ...(options?.evidence ? { evidence: options.evidence } : {}) },
 		}, options?.wake ? { deliverAs: "followUp", triggerTurn: true } : undefined);
 	}
 
@@ -324,7 +329,7 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 				// A notice that waited out a turn is delivered only if what it
 				// describes is still true (a merge during the turn retires it).
 				if (u.stale?.()) continue;
-				sendPRNotification(u.concise, u.detailed, { host: u.host, refKind: u.refKind, wake: u.wake });
+				sendPRNotification(u.concise, u.detailed, { host: u.host, refKind: u.refKind, wake: u.wake, evidence: u.evidence });
 			}
 			queuedUpdates = [];
 		}
@@ -597,7 +602,7 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 					customType: "ghpr-monitor",
 					content: linkifyPRRefs(detailed, host, "markdown", refKind),
 					display: true,
-					details: { concise: linkifyPRRefs(concise, host, "osc8", refKind) },
+					details: { concise: linkifyPRRefs(concise, host, "osc8", refKind), evidence: notificationEvidence(n) },
 				});
 			}
 			return;
@@ -611,7 +616,7 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 				getAdapterPref("ciGreenMerge", currentAdapterPrefs) as string,
 				vars,
 			);
-			deliver(concise, `${detailed}\n\n${mergeMsg}`, host, key, wake, refKind);
+			deliver(concise, `${detailed}\n\n${mergeMsg}`, host, key, wake, refKind, undefined, notificationEvidence(n));
 			mon.lastSentUpdate = concise;
 			mon.lastNudgeTime = Date.now();
 			return;
@@ -636,7 +641,7 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 		// — when opted in — transition this monitor into deployment tracking
 		// instead of dying with gh monitor's auto-stop.
 		if (n.type === "merged") {
-			deliver(concise, detailed, host, key, wake, refKind);
+			deliver(concise, detailed, host, key, wake, refKind, undefined, notificationEvidence(n));
 			mon.lastSentUpdate = concise;
 			mon.lastNudgeTime = Date.now();
 			if (config.resourceType === "pr" && config.trackDeployments) {
@@ -645,7 +650,7 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 			return;
 		}
 
-		deliver(concise, detailed, host, key, wake, refKind);
+		deliver(concise, detailed, host, key, wake, refKind, undefined, notificationEvidence(n));
 		mon.lastSentUpdate = concise;
 		mon.lastNudgeTime = Date.now();
 	}
@@ -760,7 +765,7 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 		}
 
 		deliver(concise, detailed, config.host, key, shouldWake(mon, n.type), refKind,
-			() => mon.exited || mon.gate?.ended === true);
+			() => mon.exited || mon.gate?.ended === true, notificationEvidence(n));
 		mon.lastSentUpdate = concise;
 		mon.lastNudgeTime = Date.now();
 	}
@@ -802,18 +807,18 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 		if (mon.exited || mon.gate?.ended) return;
 
 		deliver(concise, detailed, config.host, key, shouldWake(mon, n.type), config.resourceType === "issue" ? "issue" : "pr",
-			() => mon.exited || mon.gate?.ended === true);
+			() => mon.exited || mon.gate?.ended === true, notificationEvidence(n));
 		mon.lastSentUpdate = concise;
 		mon.lastNudgeTime = Date.now();
 	}
 
 	/** Deliver now, or queue for turn_end if the agent is mid-turn. */
-	function deliver(concise: string, detailed: string, host: string, monitorKey: string, wake: boolean, refKind: "pr" | "issue" = "pr", stale?: () => boolean): void {
+	function deliver(concise: string, detailed: string, host: string, monitorKey: string, wake: boolean, refKind: "pr" | "issue" = "pr", stale?: () => boolean, evidence?: NotificationEvidence): void {
 		if (agentTurnActive) {
-			queuedUpdates.push({ concise, detailed, host, monitorKey, wake, refKind, stale });
+			queuedUpdates.push({ concise, detailed, host, monitorKey, wake, refKind, stale, evidence });
 			return;
 		}
-		sendPRNotification(concise, detailed, { host, refKind, wake });
+		sendPRNotification(concise, detailed, { host, refKind, wake, evidence });
 	}
 
 	// -------------------------------------------------------------------
@@ -1176,9 +1181,10 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 								wake: true,
 								refKind,
 								stale: () => mon !== undefined && (mon.exited || mon.gate?.ended === true),
+								evidence: notificationEvidence(notice),
 							});
 						} else {
-							sendPRNotification(concise, detailed, { host: config.host, refKind, wake: true });
+							sendPRNotification(concise, detailed, { host: config.host, refKind, wake: true, evidence: notificationEvidence(notice) });
 						}
 					}
 					continue;
@@ -1190,10 +1196,10 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 				const detailed = n.detail ? `${n.message}\n\n${n.detail}` : n.message;
 				const refKind = config.resourceType === "issue" ? "issue" : "pr";
 				if (agentTurnActive) {
-					queuedUpdates.push({ concise, detailed, host: config.host, monitorKey: key, wake: true, refKind });
+					queuedUpdates.push({ concise, detailed, host: config.host, monitorKey: key, wake: true, refKind, evidence: notificationEvidence(n) });
 				} else {
 					// User-initiated check: always wake the agent with the result.
-					sendPRNotification(concise, detailed, { host: config.host, refKind, wake: true });
+					sendPRNotification(concise, detailed, { host: config.host, refKind, wake: true, evidence: notificationEvidence(n) });
 				}
 			}
 			if (mon) mon.lastNudgeTime = Date.now();
