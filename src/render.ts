@@ -295,6 +295,12 @@ export interface Notification {
 	unresolved_threads?: number;
 	general_comments?: number;
 	failing_checks?: string[];
+	/**
+	 * The checks a `ci-all-green` says passed, in the order the CLI named
+	 * them. The verdict and the evidence it rests on travel together, so a
+	 * reader can check one against the other (gh-monitor#253).
+	 */
+	passed_checks?: string[];
 	commit_short_oid?: string;
 	commit_author?: string;
 	review_author?: string;
@@ -329,6 +335,35 @@ export interface Notification {
 	connection?: string;
 	connection_cause?: string;
 	connection_since?: string;
+}
+
+/**
+ * The structured evidence a delivered notice carries.
+ *
+ * The session message keeps the rendered text for the agent and this object
+ * for anything that reads the transcript: the event kind, the head commit,
+ * the checks the verdict judged, and the read timestamp. A notice whose
+ * verdict cannot be checked against its own event is how a false green
+ * (gh-monitor#253) reached a reader with nothing to test it against.
+ */
+export interface NotificationEvidence {
+	type: string;
+	head_sha?: string;
+	passed_checks?: string[];
+	failing_checks?: string[];
+	pr_url?: string;
+	read_at?: string;
+}
+
+/** Build the evidence object for one notification, omitting absent fields. */
+export function notificationEvidence(n: Notification): NotificationEvidence {
+	const evidence: NotificationEvidence = { type: n.type };
+	if (n.head_sha) evidence.head_sha = n.head_sha;
+	if (n.passed_checks && n.passed_checks.length > 0) evidence.passed_checks = n.passed_checks;
+	if (n.failing_checks && n.failing_checks.length > 0) evidence.failing_checks = n.failing_checks;
+	if (n.pr_url) evidence.pr_url = n.pr_url;
+	if (n.timestamp) evidence.read_at = n.timestamp;
+	return evidence;
 }
 
 /**

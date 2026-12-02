@@ -83,7 +83,7 @@ describe("shouldWake decides per event kind", () => {
 		const end = src.indexOf("/** Deliver now", start);
 		const block = src.slice(start, end);
 		expect(block).toContain("shouldWake(mon, n.type)");
-		expect(block).toContain("deliver(concise, detailed, host, key, wake, refKind);");
+		expect(block).toContain("deliver(concise, detailed, host, key, wake, refKind, undefined, notificationEvidence(n));");
 	});
 });
 
@@ -126,8 +126,8 @@ describe("delivery paths", () => {
 		const start = src.indexOf("function deliver(");
 		const end = src.indexOf("function handleExit", start);
 		const block = src.slice(start, end);
-		expect(block).toContain("queuedUpdates.push({ concise, detailed, host, monitorKey, wake, refKind, stale });");
-		expect(block).toContain("sendPRNotification(concise, detailed, { host, refKind, wake });");
+		expect(block).toContain("queuedUpdates.push({ concise, detailed, host, monitorKey, wake, refKind, stale, evidence });");
+		expect(block).toContain("sendPRNotification(concise, detailed, { host, refKind, wake, evidence });");
 	});
 
 	it("turn_end flush preserves the wake flag", () => {
@@ -135,7 +135,7 @@ describe("delivery paths", () => {
 		const flushIdx = src.indexOf("queuedUpdates.length > 0", turnEndIdx);
 		const blockEnd = src.indexOf("queuedPrCreateNudges.length > 0", flushIdx);
 		const block = src.slice(flushIdx, blockEnd);
-		expect(block).toContain("sendPRNotification(u.concise, u.detailed, { host: u.host, refKind: u.refKind, wake: u.wake });");
+		expect(block).toContain("sendPRNotification(u.concise, u.detailed, { host: u.host, refKind: u.refKind, wake: u.wake, evidence: u.evidence });");
 	});
 
 	it("forceCheck results wake (user-initiated check)", () => {
