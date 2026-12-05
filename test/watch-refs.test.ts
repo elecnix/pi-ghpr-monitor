@@ -316,16 +316,32 @@ describe("status area", () => {
 
 		const wide = pi.widgetLines(200);
 		expect(wide).toHaveLength(1);
+		// Each repository is named once and its watches follow by number, so the
+		// list reads as two repositories rather than as four repeated labels.
 		expect(visible(wide[0]!)).toBe(
-			"📡 elecnix/pi-schedule#3 📡 mattzcarey/everystate#42 📡 elecnix/pi-ghpr-monitor#135 📡 elecnix/pi-ghpr-monitor#127",
+			"📡 elecnix/pi-schedule#3 mattzcarey/everystate#42 elecnix/pi-ghpr-monitor#127 #135",
 		);
-		expect(links(wide[0]!).map(([url]) => url)).toEqual(WATCHES);
+		// Sorted inside a repository, so 127 is linked before 135 even though it
+		// was watched second.
+		expect(links(wide[0]!).map(([url]) => url)).toEqual([
+			"https://github.com/elecnix/pi-schedule/issues/3",
+			"https://github.com/mattzcarey/everystate/issues/42",
+			"https://github.com/elecnix/pi-ghpr-monitor/issues/127",
+			"https://github.com/elecnix/pi-ghpr-monitor/pull/135",
+		]);
 
 		const narrow = pi.widgetLines(60);
 		expect(narrow.length).toBeGreaterThan(1);
 		expect(narrow.length).toBeLessThanOrEqual(WATCH_REF_MAX_LINES);
 		for (const line of narrow) expect(visibleWidth(line)).toBeLessThanOrEqual(60);
-		expect(narrow.flatMap(links).map(([url]) => url)).toEqual(WATCHES);
+		// The same sorted order at a narrow width: a wrap moves a whole ref to the
+		// next line, it does not reorder one.
+		expect(narrow.flatMap(links).map(([url]) => url)).toEqual([
+			"https://github.com/elecnix/pi-schedule/issues/3",
+			"https://github.com/mattzcarey/everystate/issues/42",
+			"https://github.com/elecnix/pi-ghpr-monitor/issues/127",
+			"https://github.com/elecnix/pi-ghpr-monitor/pull/135",
+		]);
 	});
 
 	it("truncates rather than overflowing a terminal narrower than one ref", async () => {
@@ -352,7 +368,7 @@ describe("status area", () => {
 		await rpc.emit("session_start");
 		for (const url of WATCHES) await rpc.watch(url);
 		expect(visible(rpc.status ?? "")).toBe(
-			"📡 elecnix/pi-schedule#3 📡 mattzcarey/everystate#42 📡 elecnix/pi-ghpr-monitor#135 📡 elecnix/pi-ghpr-monitor#127",
+			"📡 elecnix/pi-schedule#3 mattzcarey/everystate#42 elecnix/pi-ghpr-monitor#127 #135",
 		);
 	});
 });

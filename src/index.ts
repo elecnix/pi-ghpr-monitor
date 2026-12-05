@@ -58,6 +58,7 @@ import {
 	noteReading,
 	linkifyPRRefs,
 	formatFooterStatus,
+	formatCompactFooterRefs,
 	layoutWatchRefs,
 	WATCH_REF_MAX_LINES,
 	formatMonitorStatusLine,
@@ -1053,7 +1054,12 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 			return;
 		}
 
-		const refs = [...monitors.values()].map((mon) => formatFooterStatus(mon.config, mon.state));
+		// Grouped by repository, each named once: five watches over two
+		// repositories used to write `owner/repo` five times and wrap to two
+		// lines above the transcript.
+		const refs = formatCompactFooterRefs(
+			[...monitors.values()].map((mon) => ({ config: mon.config, state: mon.state })),
+		);
 
 		// One watch stays in the footer status, where it has always been and
 		// where a terminal that supports OSC 8 makes it clickable.
