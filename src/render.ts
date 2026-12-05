@@ -469,27 +469,112 @@ export function layoutWatchRefs(
 	return out;
 }
 
-/**
- * Format a footer status line for the TUI status bar: the watched resource as
- * a short hyperlink, with emoji indicators for each issue type.
- */
-export function formatFooterStatus(config: MonitorConfig, state: MonitorState | null): string {
-	const ref = formatWatchRef(config);
+/** One watch as the status area needs it: what it watches, and what was last read. */
+export interface WatchRefEntry {
+	config: MonitorConfig;
+	state: MonitorState | null;
+}
 
+/** Every watch of one repository on one host, in the order the numbers or run ids sort. */
+export interface WatchGroup {
+	host: string;
+	owner: string;
+	repo: string;
+	watches: WatchRefEntry[];
+}
+
+/** The number a watch is about, so a repository's watches read in ascending order. */
+function watchNumber(entry: WatchRefEntry): number {
+	return entry.config.resourceType === "run" ? (entry.config.runId ?? 0) : entry.config.number;
+}
+
+/**
+ * Gather the watches by the repository they belong to, first-seen repository
+ * first, each group's watches in ascending order of number or run id.
+ *
+ * The order inside a group is the whole point: `owner/repo#552 #593 #639`
+ * reads as one repository with three watches only while the numbers climb.
+ */
+export function groupWatches(entries: WatchRefEntry[]): WatchGroup[] {
+	const groups = new Map<string, WatchGroup>();
+	for (const entry of entries) {
+		const { host, owner, repo } = entry.config;
+		const key = `${host}\u0000${owner}\u0000${repo}`;
+		let group = groups.get(key);
+		if (!group) {
+			group = { host, owner, repo, watches: [] };
+			groups.set(key, group);
+		}
+		group.watches.push(entry);
+	}
+	for (const group of groups.values()) group.watches.sort((a, b) => watchNumber(a) - watchNumber(b));
+	return [...groups.values()];
+}
+
+/** The indicators a reading earns, in the order the long form has always written them. */
+function watchIndicators(config: MonitorConfig, state: MonitorState | null): string {
 	if (config.resourceType === "run") {
-		if (!state || !state.runStatus) return `📡 ${ref}`;
+		if (!state || !state.runStatus) return "";
 		const emoji = runStatusEmoji(state.runStatus, state.runConclusion);
-		const conclusion = state.runConclusion ? ` ${state.runConclusion}` : "";
-		return `📡 ${ref} ${emoji}${conclusion}`;
+		return state.runConclusion ? `${emoji} ${state.runConclusion}` : emoji;
 	}
 
-	if (!state) return `📡 ${ref}`;
+	if (!state) return "";
 	const emojis: string[] = [];
 	if (state.hasConflict) emojis.push("⚠️");
 	if (state.unresolvedThreads > 0) emojis.push("💬");
 	if (state.generalComments > 0) emojis.push("💭");
 	if (state.failingChecks.length > 0) emojis.push("❌");
-	return emojis.length > 0 ? `📡 ${ref} ${emojis.join("")}` : `📡 ${ref}`;
+	return emojis.join("");
+}
+
+/**
+ * One watch as a short hyperlink plus its indicators, with the repository
+ * written only on a group's first ref.
+ *
+ * `elecnix/bellwether#552` costs 19 visible characters and `#593` costs 4, so
+ * a repository with four watches saves 60 characters by naming itself once.
+ * The link is per ref and never per group: each number opens its own target.
+ */
+export function compactWatchRef(entry: WatchRefEntry, showRepo: boolean): string {
+	const label = showRepo
+		? watchRefLabel(entry.config)
+		: entry.config.resourceType === "run"
+			? `run #${entry.config.runId}`
+			: `#${entry.config.number}`;
+	const ref = hyperlink(resourceUrl(entry.config), label);
+	const indicators = watchIndicators(entry.config, entry.state);
+	return indicators.length > 0 ? `${ref} ${indicators}` : ref;
+}
+
+/**
+ * The refs of every watched resource, compact: grouped by repository, each
+ * repository named once, and one `📡` opening the list instead of one per
+ * watch.
+ *
+ * The items stay one per watch so the widget can still wrap between whole
+ * refs at a narrow width; only the labels are shorter.
+ */
+export function formatCompactFooterRefs(entries: WatchRefEntry[]): string[] {
+	const refs: string[] = [];
+	for (const group of groupWatches(entries)) {
+		group.watches.forEach((entry, index) => refs.push(compactWatchRef(entry, index === 0)));
+	}
+	if (refs.length > 0) refs[0] = `📡 ${refs[0]}`;
+	return refs;
+}
+
+/**
+ * Format a footer status line for a single watch: the watched resource as a
+ * short hyperlink, with emoji indicators for each issue type.
+ *
+ * A caller with several watches wants `formatCompactFooterRefs`, which names
+ * each repository once instead of repeating it on every watch.
+ */
+export function formatFooterStatus(config: MonitorConfig, state: MonitorState | null): string {
+	const ref = formatWatchRef(config);
+	const indicators = watchIndicators(config, state);
+	return indicators.length > 0 ? `📡 ${ref} ${indicators}` : `📡 ${ref}`;
 }
 
 /**
