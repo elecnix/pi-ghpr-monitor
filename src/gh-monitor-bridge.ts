@@ -121,27 +121,134 @@ export interface MonitorHandlers {
 	onExit: (code: number | null, stderr: string) => void;
 }
 
+export interface MonitorSpawnOptions {
+	/** Name of the `gh monitor` snapshot instance. */
+	instance?: string;
+	/** Milliseconds a watch's process group gets between SIGTERM and SIGKILL. */
+	killGraceMs?: number;
+}
+
 export interface MonitorHandle {
-	/** Abort the monitor: kills the child process. */
+	/**
+	 * Abort the monitor: stops its whole process group. SIGTERM goes to every
+	 * process the watch started, and SIGKILL follows after the grace period
+	 * for any that ignored it.
+	 */
 	abort: () => void;
 	/** The underlying child process (for advanced uses). */
 	child: ChildProcess;
 }
 
+/** Default grace period between SIGTERM and SIGKILL for a stopped watch. */
+export const DEFAULT_KILL_GRACE_MS = 2000;
+
+/**
+ * A live watch's process group. `gh monitor` is `gh` running the gh-monitor
+ * extension binary as a child of its own, and `gh` exits on SIGTERM without
+ * passing the signal on (#151), so the group, not the `gh` process, is the
+ * unit that has to be stopped.
+ */
+interface LiveGroup {
+	pgid: number;
+	/** Whether SIGTERM has gone out, so the next signal is the SIGKILL. */
+	signalled: boolean;
+}
+
+const liveGroups = new Map<number, LiveGroup>();
+
+function signalGroup(pgid: number, signal: NodeJS.Signals): void {
+	try {
+		process.kill(-pgid, signal);
+	} catch {
+		/* ESRCH: the group is already gone */
+	}
+}
+
+/**
+ * Stop every process of every live watch when this process exits. Pi turns
+ * SIGTERM and SIGHUP into `session_shutdown` and then `process.exit`, so a
+ * clean quit, a closed terminal and any other `process.exit` pass through
+ * here or through `teardownMonitors`.
+ */
+function killLiveGroupsOnExit(): void {
+	for (const group of liveGroups.values()) {
+		// No timer outlives this process, so the grace period cannot run here:
+		// SIGKILL follows SIGTERM at once, or a process that ignores SIGTERM
+		// would outlive the exit that was meant to stop it.
+		if (!group.signalled) signalGroup(group.pgid, "SIGTERM");
+		signalGroup(group.pgid, "SIGKILL");
+	}
+	liveGroups.clear();
+}
+
+function joinGroup(pgid: number): void {
+	if (liveGroups.size === 0) process.on("exit", killLiveGroupsOnExit);
+	liveGroups.set(pgid, { pgid, signalled: false });
+}
+
+function leaveGroup(pgid: number): void {
+	if (!liveGroups.delete(pgid)) return;
+	if (liveGroups.size === 0) process.off("exit", killLiveGroupsOnExit);
+}
+
 /**
  * Spawn `gh monitor <selector>` and relay each NDJSON line as a
  * Notification. The process runs until gh-monitor auto-stops (PR merged/closed,
- * run completed) or `abort()` kills it.
+ * run completed) or `abort()` stops it.
  */
-export function spawnMonitor(config: MonitorConfig, handlers: MonitorHandlers, opts: { instance?: string } = {}): MonitorHandle {
+export function spawnMonitor(
+	config: MonitorConfig,
+	handlers: MonitorHandlers,
+	opts: MonitorSpawnOptions = {},
+): MonitorHandle {
 	const args = fullArgs(buildMonitorArgs(config, { instance: opts.instance }));
+	// `detached` makes the watch the leader of a process group of its own, so
+	// abort and shutdown can signal every process it starts, not only `gh`.
+	// Windows has no process groups to signal, so it keeps the plain kill.
+	const posix = process.platform !== "win32";
 	const child = spawn(bin(), args, {
 		stdio: ["ignore", "pipe", "pipe"],
 		env: spawnEnv(config),
+		detached: posix,
 	});
+
+	const pgid = posix ? child.pid : undefined;
+	if (pgid !== undefined) joinGroup(pgid);
 
 	let stderr = "";
 	let aborted = false;
+	let closed = false;
+	let killTimer: NodeJS.Timeout | null = null;
+
+	function stopGroup(signal: NodeJS.Signals): void {
+		if (pgid !== undefined) {
+			signalGroup(pgid, signal);
+			return;
+		}
+		try {
+			child.kill(signal);
+		} catch {
+			/* already gone */
+		}
+	}
+
+	/** Drop the group once the watch is closed and no kill is still owed. */
+	function releaseGroup(): void {
+		if (pgid === undefined || !closed) return;
+		if (killTimer !== null) {
+			// The SIGKILL is still pending. A group that is already empty needs
+			// nothing further; otherwise the timer releases it when it fires.
+			try {
+				process.kill(-pgid, 0);
+				return;
+			} catch {
+				/* ESRCH: nothing left to kill */
+			}
+			clearTimeout(killTimer);
+			killTimer = null;
+		}
+		leaveGroup(pgid);
+	}
 
 	child.stdout?.setEncoding("utf-8");
 	child.stdout?.on("data", (chunk: string) => {
@@ -167,6 +274,8 @@ export function spawnMonitor(config: MonitorConfig, handlers: MonitorHandlers, o
 	});
 
 	child.on("close", (code) => {
+		closed = true;
+		releaseGroup();
 		// Flush any trailing partial line.
 		const partial: string = (child as any).__partial || "";
 		if (partial) {
@@ -180,13 +289,20 @@ export function spawnMonitor(config: MonitorConfig, handlers: MonitorHandlers, o
 		child,
 		abort: () => {
 			aborted = true;
-			if (!child.killed) {
-				try {
-					child.kill("SIGTERM");
-				} catch {
-					/* ignore */
-				}
+			// A watch that already closed has nothing to signal, and its pid may
+			// belong to an unrelated process group by the time a late timer fired.
+			if (closed || killTimer !== null) return;
+			if (pgid !== undefined) {
+				const group = liveGroups.get(pgid);
+				if (group) group.signalled = true;
 			}
+			stopGroup("SIGTERM");
+			killTimer = setTimeout(() => {
+				killTimer = null;
+				stopGroup("SIGKILL");
+				releaseGroup();
+			}, opts.killGraceMs ?? DEFAULT_KILL_GRACE_MS);
+			killTimer.unref();
 		},
 	};
 }
