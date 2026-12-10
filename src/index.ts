@@ -350,7 +350,7 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 		updateFooter();
 	});
 
-	// Shutdown ends the gh monitor children but records nothing: the
+	// Shutdown ends every watch's process group but records nothing: the
 	// session's watch entries stay live so the next session_start re-arms them.
 	pi.on("session_shutdown", async () => {
 		log("Session shutdown event received");
@@ -1020,7 +1020,7 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 	}
 
 	/**
-	 * Session shutdown: end every gh monitor child and deployment poll, but
+	 * Session shutdown: end every watch's process group and deployment poll, but
 	 * leave the session entries as they are so session_start re-arms them.
 	 */
 	function teardownMonitors(): void {
@@ -1029,7 +1029,7 @@ export default function ghprMonitorExtension(pi: ExtensionAPI) {
 		updateFooter();
 	}
 
-	/** Kill the gh monitor child and any deployment poll of a monitor. */
+	/** Stop the watch's process group and any deployment poll of a monitor. */
 	function haltMonitor(mon: ActiveMonitor): void {
 		mon.exited = true;
 		mon.handle?.abort();
