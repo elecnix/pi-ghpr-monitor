@@ -34,6 +34,8 @@ interface Mock {
 	bin: string;
 	ghPidFile: string;
 	childPidFile: string;
+	/** Written once the grandchild has installed its SIGTERM handler. */
+	readyFile: string;
 }
 
 /**
@@ -45,7 +47,8 @@ function mockGh(opts: { childIgnoresSigterm?: boolean } = {}): Mock {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghmock-pgrp-"));
 	const ghPidFile = path.join(dir, "gh.pid");
 	const childPidFile = path.join(dir, "child.pid");
-	const childScript = `${opts.childIgnoresSigterm ? "process.on('SIGTERM', () => {});" : ""} setInterval(() => {}, 1000);`;
+	const readyFile = path.join(dir, "child.ready");
+	const childScript = `${opts.childIgnoresSigterm ? "process.on('SIGTERM', () => {});" : ""}require("node:fs").writeFileSync(${JSON.stringify(readyFile)}, "1"); setInterval(() => {}, 1000);`;
 	const bin = path.join(dir, "mock-gh");
 	fs.writeFileSync(
 		bin,
@@ -59,7 +62,7 @@ setInterval(() => {}, 1000);
 `,
 		{ mode: 0o755 },
 	);
-	return { bin, ghPidFile, childPidFile };
+	return { bin, ghPidFile, childPidFile, readyFile };
 }
 
 function alive(pid: number): boolean {
@@ -131,8 +134,12 @@ describe("a watch's processes (#151)", () => {
 		expect(await waitFor(() => exited, 3000)).toBe(true);
 	});
 
-	it("the exit of the process that started a watch stops every process of it", async () => {
-		const mock = mockGh();
+	/**
+	 * Start a watch in a separate process, as pi does, and exit that process
+	 * without aborting the watch, as any exit that skips `session_shutdown`
+	 * does.
+	 */
+	async function exitWithLiveWatch(mock: Mock): Promise<void> {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghmock-exit-"));
 		const runner = path.join(dir, "runner.ts");
 		const bridge = path.resolve(__dirname, "../src/gh-monitor-bridge.ts");
@@ -142,7 +149,7 @@ describe("a watch's processes (#151)", () => {
 import { spawnMonitor } from ${JSON.stringify(bridge)};
 spawnMonitor(${JSON.stringify(config)}, { onNotification: () => {}, onExit: () => {} });
 setInterval(() => {
-	if (fs.existsSync(${JSON.stringify(mock.childPidFile)})) process.exit(0);
+	if (fs.existsSync(${JSON.stringify(mock.readyFile)})) process.exit(0);
 }, 25);
 `,
 		);
@@ -152,8 +159,22 @@ setInterval(() => {
 			p.on("close", (c) => resolve(c));
 		});
 		expect(code).toBe(0);
+	}
+
+	it("the exit of the process that started a watch stops every process of it", async () => {
+		const mock = mockGh();
+		await exitWithLiveWatch(mock);
 		const pids = await pidsOf(mock);
 
 		expect(await waitFor(() => !alive(pids.child) && !alive(pids.gh), 3000)).toBe(true);
+	});
+
+	it("the exit of the process that started a watch kills a process that ignores SIGTERM", async () => {
+		const mock = mockGh({ childIgnoresSigterm: true });
+		await exitWithLiveWatch(mock);
+		const pids = await pidsOf(mock);
+
+		expect(await waitFor(() => !alive(pids.child), 3000)).toBe(true);
+		expect(alive(pids.gh)).toBe(false);
 	});
 });

@@ -172,9 +172,11 @@ function signalGroup(pgid: number, signal: NodeJS.Signals): void {
  */
 function killLiveGroupsOnExit(): void {
 	for (const group of liveGroups.values()) {
-		// No timer outlives this process, so a group inside its grace period
-		// gets the kill now.
-		signalGroup(group.pgid, group.signalled ? "SIGKILL" : "SIGTERM");
+		// No timer outlives this process, so the grace period cannot run here:
+		// SIGKILL follows SIGTERM at once, or a process that ignores SIGTERM
+		// would outlive the exit that was meant to stop it.
+		if (!group.signalled) signalGroup(group.pgid, "SIGTERM");
+		signalGroup(group.pgid, "SIGKILL");
 	}
 	liveGroups.clear();
 }
