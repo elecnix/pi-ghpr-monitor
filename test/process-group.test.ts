@@ -106,7 +106,12 @@ afterEach(() => {
 	}
 });
 
-describe("a watch's processes (#151)", () => {
+// The bridge signals process groups, which Windows does not have, and the mock
+// is a `#!/usr/bin/env node` script that Windows cannot execute. These tests
+// exercise the POSIX path the fix covers.
+const describePosix = process.platform === "win32" ? describe.skip : describe;
+
+describePosix("a watch's processes (#151)", () => {
 	it("abort() stops the extension child that gh started, not only gh", async () => {
 		const mock = mockGh();
 		process.env.GH_MONITOR_BIN = mock.bin;
