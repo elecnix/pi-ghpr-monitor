@@ -83,9 +83,16 @@ async function waitFor(cond: () => boolean, ms: number): Promise<boolean> {
 	return cond();
 }
 
-/** Wait for the mock to record both pids, and remember them for cleanup. */
+/**
+ * Wait for the mock to record both pids and for the grandchild to finish its
+ * startup, so a signal sent next meets installed handlers. Remembers the pids
+ * for cleanup.
+ */
 async function pidsOf(mock: Mock): Promise<{ gh: number; child: number }> {
-	const ready = await waitFor(() => fs.existsSync(mock.ghPidFile) && fs.existsSync(mock.childPidFile), 5000);
+	const ready = await waitFor(
+		() => fs.existsSync(mock.ghPidFile) && fs.existsSync(mock.childPidFile) && fs.existsSync(mock.readyFile),
+		5000,
+	);
 	expect(ready).toBe(true);
 	const gh = Number(fs.readFileSync(mock.ghPidFile, "utf-8"));
 	const child = Number(fs.readFileSync(mock.childPidFile, "utf-8"));
